@@ -70,6 +70,10 @@
             0 tokens
           </div>
 
+          <button id="compressHistoryBtn" type="button" class="btn btn-ghost btn-sm" title="Compress older messages into a rolling summary to slash input tokens">
+            Compress History
+          </button>
+
           <button id="openContextBtn" type="button" class="btn btn-ghost btn-sm" title="Attach local workspace files, uploads, or notes as shared context">
             Attach Context
           </button>
@@ -130,7 +134,10 @@
         <div class="composer-toolbar">
           <div class="toolbar-group" role="group" aria-label="Turn mode">
             <span class="toolbar-label">Mode:</span>
-            <button id="modeSeqBtn" type="button" class="chip chip-active" data-mode="sequential" title="Each AI speaks in order and reads the previous AI's reply immediately">
+            <button id="modeOrchBtn" type="button" class="chip chip-active" data-mode="orchestrator" title="Specialists consult privately in parallel and the Orchestrator delivers ONE concise executive report (specialist notes collapsed)">
+              Orchestrator (Chair)
+            </button>
+            <button id="modeSeqBtn" type="button" class="chip" data-mode="sequential" title="Each AI speaks in order and reads the previous AI's reply immediately">
               Sequential Round-Table
             </button>
             <button id="modeParBtn" type="button" class="chip" data-mode="parallel" title="All active AIs answer simultaneously from the same prompt">
@@ -341,6 +348,9 @@
       <button type="button" role="tab" id="tabSessionSeatsBtn" class="tab-btn" aria-selected="false" data-tab="sessionSeats">
         This Session's Team
       </button>
+      <button type="button" role="tab" id="tabSkillBtn" class="tab-btn" aria-selected="false" data-tab="skill">
+        Boardroom Skill (Rules)
+      </button>
       <button type="button" role="tab" id="tabGlobalSeatsBtn" class="tab-btn" aria-selected="false" data-tab="globalSeats">
         Global Defaults &amp; Presets
       </button>
@@ -356,6 +366,12 @@
       </div>
 
       <div id="tabSessionSeatsPanel" role="tabpanel" aria-labelledby="tabSessionSeatsBtn" hidden>
+        <div class="orch-selector-bar">
+          <strong class="orch-bar-label">Orchestrator (Chair) Model:</strong>
+          <select id="sessionOrchProviderSelect" class="select-compact" aria-label="Orchestrator provider"></select>
+          <input id="sessionOrchModelInput" type="text" class="text-input orch-model-input" placeholder="Auto (default model)" aria-label="Orchestrator model ID">
+          <button id="saveSessionOrchBtn" type="button" class="btn btn-secondary btn-sm">Apply Chair</button>
+        </div>
         <div class="seats-toolbar">
           <button id="addSessionSeatBtn" type="button" class="btn btn-secondary btn-sm">+ Add Seat</button>
           <div class="seats-templates" aria-label="Quick seat templates">
@@ -372,6 +388,26 @@
             <button id="saveAsPresetBtn" type="button" class="btn btn-secondary">Save Team as Preset</button>
             <button id="saveSessionSeatsBtn" type="button" class="btn btn-primary">Save Session Team</button>
           </div>
+        </div>
+      </div>
+
+      <div id="tabSkillPanel" role="tabpanel" aria-labelledby="tabSkillBtn" hidden>
+        <div class="key-card">
+          <label class="toggle-label">
+            <input id="skillEnabledCheck" type="checkbox">
+            <span>Enable Global Boardroom Skill across all sessions</span>
+          </label>
+          <p class="hint-text" style="margin:0;">
+            Injected into every advisor's system prompt (and the Orchestrator) to prevent repetition, bounce fewer micro-decisions to you, and keep IDE handoffs crisp.
+          </p>
+          <label class="field">
+            <span>Operating Rules / Charter</span>
+            <textarea id="skillRulesTextarea" class="plan-textarea" rows="11" maxlength="4000"></textarea>
+          </label>
+        </div>
+        <div class="modal-footer-inline">
+          <button id="resetSkillBtn" type="button" class="btn btn-ghost btn-sm">Reset to Defaults</button>
+          <button id="saveSkillBtn" type="button" class="btn btn-primary">Save Skill</button>
         </div>
       </div>
 

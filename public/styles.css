@@ -1772,6 +1772,113 @@ dialog.modal-dialog[open] {
   font-size: 12.5px;
 }
 
+.badge-truncated {
+  background: var(--warn-soft);
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 38%, transparent);
+  font-weight: 700;
+}
+
+.council-drawer {
+  margin-top: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  overflow: hidden;
+}
+
+.council-drawer-summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  user-select: none;
+}
+
+.council-drawer-summary::-webkit-details-marker {
+  display: none;
+}
+
+.council-drawer-summary::before {
+  content: "▸";
+  display: inline-block;
+  margin-right: 6px;
+  transition: transform 0.14s ease;
+}
+
+.council-drawer[open] .council-drawer-summary::before {
+  transform: rotate(90deg);
+}
+
+.council-drawer-summary:hover {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.council-status-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-weight: 500;
+  font-size: 11px;
+}
+
+.council-list {
+  border-top: 1px solid var(--border);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.council-item {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--seat-color, var(--accent));
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  padding: 9px 12px;
+}
+
+.council-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+
+.orch-selector-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border: 1px solid color-mix(in srgb, #7c3aed 35%, transparent);
+  background: color-mix(in srgb, #7c3aed 8%, var(--bg-elevated));
+  border-radius: var(--radius-sm);
+}
+
+.orch-bar-label {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.orch-model-input {
+  max-width: 220px;
+  padding: 5px 9px;
+  font-size: 12.5px;
+}
+
 /* Responsive */
 @media (max-width: 900px) {
   .app-shell {

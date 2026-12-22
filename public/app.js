@@ -8,6 +8,8 @@ const state = {
   providers: [],
   domains: [],
   globalSeats: [],
+  boardroomSkill: { enabled: true, rules: '' },
+  defaultBoardroomSkill: { enabled: true, rules: '' },
   draftSessionSeats: [],
   draftGlobalSeats: [],
   wizardSeats: [],
@@ -23,7 +25,7 @@ const state = {
   currentSession: null,
   plans: [],
   workspaceFiles: [],
-  mode: 'sequential',
+  mode: 'orchestrator',
   isStreaming: false,
   activeAbort: null,
   planAbort: null,
@@ -79,6 +81,7 @@ const el = {
   sessionTitleInput: document.getElementById('sessionTitleInput'),
   sessionDomainBadge: document.getElementById('sessionDomainBadge'),
   tokenCounter: document.getElementById('tokenCounter'),
+  compressHistoryBtn: document.getElementById('compressHistoryBtn'),
   openContextBtn: document.getElementById('openContextBtn'),
   contextStrip: document.getElementById('contextStrip'),
   themeToggleBtn: document.getElementById('themeToggleBtn'),
@@ -95,6 +98,7 @@ const el = {
   welcomeSubtitle: document.getElementById('welcomeSubtitle'),
   starterGrid: document.getElementById('starterGrid'),
   messagesList: document.getElementById('messagesList'),
+  modeOrchBtn: document.getElementById('modeOrchBtn'),
   modeSeqBtn: document.getElementById('modeSeqBtn'),
   modeParBtn: document.getElementById('modeParBtn'),
   mentionChips: document.getElementById('mentionChips'),
@@ -136,10 +140,19 @@ const el = {
   settingsDialog: document.getElementById('settingsDialog'),
   tabKeysBtn: document.getElementById('tabKeysBtn'),
   tabSessionSeatsBtn: document.getElementById('tabSessionSeatsBtn'),
+  tabSkillBtn: document.getElementById('tabSkillBtn'),
   tabGlobalSeatsBtn: document.getElementById('tabGlobalSeatsBtn'),
   tabKeysPanel: document.getElementById('tabKeysPanel'),
   tabSessionSeatsPanel: document.getElementById('tabSessionSeatsPanel'),
+  tabSkillPanel: document.getElementById('tabSkillPanel'),
   tabGlobalSeatsPanel: document.getElementById('tabGlobalSeatsPanel'),
+  sessionOrchProviderSelect: document.getElementById('sessionOrchProviderSelect'),
+  sessionOrchModelInput: document.getElementById('sessionOrchModelInput'),
+  saveSessionOrchBtn: document.getElementById('saveSessionOrchBtn'),
+  skillEnabledCheck: document.getElementById('skillEnabledCheck'),
+  skillRulesTextarea: document.getElementById('skillRulesTextarea'),
+  resetSkillBtn: document.getElementById('resetSkillBtn'),
+  saveSkillBtn: document.getElementById('saveSkillBtn'),
   keysFormContainer: document.getElementById('keysFormContainer'),
   saveKeysBtn: document.getElementById('saveKeysBtn'),
   addSessionSeatBtn: document.getElementById('addSessionSeatBtn'),
@@ -397,6 +410,8 @@ async function loadConfig() {
   const data = await apiJson('/api/config');
   state.providers = data.providers || [];
   state.globalSeats = data.seats || [];
+  state.boardroomSkill = data.boardroomSkill || { enabled: true, rules: '' };
+  state.defaultBoardroomSkill = data.defaultBoardroomSkill || { enabled: true, rules: '' };
   state.keyStatus = data.keyStatus || {};
   state.plansDir = data.plansDir || '';
   state.transcriptsDir = data.transcriptsDir || '';
@@ -765,6 +780,79 @@ function updateTokenCounter(totals) {
   el.tokenCounter.title = `Input: ${inp.toLocaleString()} | Output: ${out.toLocaleString()} | Total: ${total.toLocaleString()}`;
 }
 
+function updateCompressButton(session) {
+  const count = Number(session?.summarizedUpToIndex || 0);
+  if (count > 0) {
+    el.compressHistoryBtn.textContent = `Compressed (${count})`;
+    el.compressHistoryBtn.title = `Older ${count} messages are summarized. Click to compress newer turns too.`;
+  } else {
+    el.compressHistoryBtn.textContent = 'Compress History';
+    el.compressHistoryBtn.title = 'Compress older messages into a rolling summary to slash input tokens';
+  }
+}
+
+function buildCouncilDrawerElement(reports = [], { open = false } = {}) {
+  const details = document.createElement('details');
+  details.className = 'council-drawer';
+  details.open = open;
+
+  const summary = document.createElement('summary');
+  summary.className = 'council-drawer-summary';
+  const label = document.createElement('span');
+  label.textContent = `Specialist Council (${reports.length} advisor${reports.length === 1 ? '' : 's'}) · Click to view raw inputs`;
+  const statusRow = document.createElement('span');
+  statusRow.className = 'council-status-row';
+  summary.append(label, statusRow);
+
+  const list = document.createElement('div');
+  list.className = 'council-list';
+
+  for (const rep of reports) {
+    const item = document.createElement('div');
+    item.className = 'council-item';
+    item.style.setProperty('--seat-color', rep.color || '#4f8cff');
+
+    const head = document.createElement('div');
+    head.className = 'council-item-head';
+    const left = document.createElement('div');
+    const nameStrong = document.createElement('strong');
+    nameStrong.textContent = rep.seatName || rep.seatId;
+    const roleSpan = document.createElement('span');
+    roleSpan.className = 'hint-text';
+    roleSpan.textContent = ` · ${rep.seatRole || ''} (${rep.model || ''})`;
+    left.append(nameStrong, roleSpan);
+
+    const right = document.createElement('div');
+    if (rep.truncated) {
+      const warn = document.createElement('span');
+      warn.className = 'badge badge-truncated';
+      warn.textContent = '⚠ Truncated';
+      right.appendChild(warn);
+    }
+    if (rep.usage?.totalTokens > 0) {
+      const tok = document.createElement('span');
+      tok.className = 'badge badge-model';
+      tok.textContent = `${formatNumber(rep.usage.totalTokens)} tok`;
+      right.appendChild(tok);
+    }
+    head.append(left, right);
+
+    const body = document.createElement('div');
+    body.className = 'markdown-body';
+    if (rep.content) {
+      renderMarkdown(body, rep.content);
+    } else {
+      body.textContent = 'Working...';
+    }
+
+    item.append(head, body);
+    list.appendChild(item);
+  }
+
+  details.append(summary, list);
+  return { details, summaryLabel: label, statusRow, list };
+}
+
 function createMessageCardElement(msg, { streaming = false } = {}) {
   const card = document.createElement('article');
   card.dataset.messageId = msg.id || '';
@@ -818,6 +906,11 @@ function createMessageCardElement(msg, { streaming = false } = {}) {
     debateBadge.className = 'badge badge-debate';
     debateBadge.textContent = `Debate R${msg.debateRound || 1}`;
     author.appendChild(debateBadge);
+  } else if (msg.kind === 'orchestrator') {
+    const orchBadge = document.createElement('span');
+    orchBadge.className = 'badge';
+    orchBadge.textContent = 'Executive Report';
+    author.appendChild(orchBadge);
   }
 
   const metaRight = document.createElement('div');
@@ -843,12 +936,24 @@ function createMessageCardElement(msg, { streaming = false } = {}) {
   }
 
   card.append(header, bodyEl);
+  if (msg.kind === 'orchestrator' && Array.isArray(msg.councilReports) && msg.councilReports.length > 0 && !streaming) {
+    const { details } = buildCouncilDrawerElement(msg.councilReports, { open: false });
+    card.appendChild(details);
+  }
   return { card, bodyEl, metaRight };
 }
 
 function populateMetaRight(metaRight, msg) {
   if (!metaRight) return;
   metaRight.replaceChildren();
+
+  if (msg.truncated) {
+    const warn = document.createElement('span');
+    warn.className = 'badge badge-truncated';
+    warn.textContent = '⚠ Truncated';
+    warn.title = 'Response hit model output token limit';
+    metaRight.appendChild(warn);
+  }
 
   if (msg.usage?.totalTokens > 0) {
     const tok = document.createElement('span');
@@ -886,6 +991,7 @@ function renderCurrentSession() {
     : 'Optional focus...';
 
   updateTokenCounter(sess.totals);
+  updateCompressButton(sess);
   renderRoster();
   renderMentionChips();
   renderContextStrip();
@@ -1567,7 +1673,41 @@ async function sendChatMessage() {
   setStreamingUI(true);
 
   const liveCards = new Map();
+  let liveCouncil = null;
   let renderChain = Promise.resolve();
+
+  const ensureLiveCouncilCard = (messageId, seats = []) => {
+    if (liveCouncil && liveCouncil.messageId === messageId) return liveCouncil;
+    const created = createMessageCardElement({
+      id: messageId,
+      role: 'assistant',
+      seatId: 'orchestrator',
+      seatName: 'Orchestrator (Chair)',
+      seatRole: 'Boardroom Chair',
+      color: '#7c3aed',
+      model: 'preparing...',
+      kind: 'orchestrator',
+      content: '',
+    }, { streaming: true });
+    created.bodyEl.textContent = 'Consulting specialist council in parallel...';
+
+    const drawer = buildCouncilDrawerElement([], { open: false });
+    drawer.summaryLabel.textContent = `Specialist Council (${seats.length} advisor${seats.length === 1 ? '' : 's'}) · Consulting...`;
+    created.card.appendChild(drawer.details);
+    el.messagesList.appendChild(created.card);
+
+    liveCouncil = {
+      messageId,
+      ...created,
+      text: '',
+      drawer,
+      items: new Map(),
+      doneCount: 0,
+      totalCount: seats.length,
+    };
+    scrollToBottom(true);
+    return liveCouncil;
+  };
 
   try {
     const resp = await fetch(`/api/sessions/${encodeURIComponent(state.currentSession.id)}/chat`, {
@@ -1586,7 +1726,76 @@ async function sendChatMessage() {
         el.messagesList.appendChild(card);
         updateTokenCounter(data.totals);
         scrollToBottom(true);
+      } else if (event === 'orchestrator_stage') {
+        if (data.stage === 'specialists') {
+          ensureLiveCouncilCard(data.messageId, data.seats || []);
+        } else if (data.stage === 'synthesizing' && liveCouncil) {
+          liveCouncil.bodyEl.textContent = 'Synthesizing executive report...';
+          const modelBadge = liveCouncil.card.querySelector('.badge-model');
+          if (modelBadge && data.model) modelBadge.textContent = data.model;
+          liveCouncil.drawer.summaryLabel.textContent =
+            `Specialist Council (${liveCouncil.totalCount} advisor${liveCouncil.totalCount === 1 ? '' : 's'}) · Click to view raw inputs`;
+        }
+      } else if (event === 'council_seat_start') {
+        const c = ensureLiveCouncilCard(data.messageId, []);
+        const item = document.createElement('div');
+        item.className = 'council-item';
+        item.style.setProperty('--seat-color', data.color || '#4f8cff');
+        const head = document.createElement('div');
+        head.className = 'council-item-head';
+        const left = document.createElement('div');
+        left.innerHTML = '';
+        const ns = document.createElement('strong');
+        ns.textContent = data.seatName;
+        const rs = document.createElement('span');
+        rs.className = 'hint-text';
+        rs.textContent = ` · ${data.seatRole} (${data.model})`;
+        left.append(ns, rs);
+        const right = document.createElement('span');
+        right.className = 'hint-text';
+        right.textContent = 'Thinking...';
+        head.append(left, right);
+        const body = document.createElement('div');
+        body.className = 'markdown-body';
+        item.append(head, body);
+        c.drawer.list.appendChild(item);
+
+        const pill = document.createElement('span');
+        pill.className = 'badge';
+        pill.textContent = `${data.seatName} …`;
+        c.drawer.statusRow.appendChild(pill);
+
+        c.items.set(data.seatId, { item, body, right, pill, text: '' });
+      } else if (event === 'council_seat_delta') {
+        const entry = liveCouncil?.items.get(data.seatId);
+        if (!entry) return;
+        entry.text += data.delta;
+        const snapshot = entry.text;
+        renderChain = renderChain.then(() => renderMarkdown(entry.body, snapshot));
+      } else if (event === 'council_seat_done') {
+        if (!liveCouncil) return;
+        const rep = data.report;
+        const entry = liveCouncil.items.get(rep.seatId);
+        if (entry) {
+          entry.right.textContent = rep.usage?.totalTokens
+            ? `${formatNumber(rep.usage.totalTokens)} tok${rep.truncated ? ' · ⚠ Truncated' : ''}`
+            : (rep.truncated ? '⚠ Truncated' : 'Done');
+          entry.pill.textContent = `${rep.seatName} ✓`;
+          renderChain = renderChain.then(() => renderMarkdown(entry.body, rep.content));
+        }
+      } else if (event === 'council_seat_error') {
+        const entry = liveCouncil?.items.get(data.seatId);
+        if (entry) {
+          entry.right.textContent = data.error || 'Error';
+          entry.pill.textContent = `${data.seatName} ✗`;
+        }
       } else if (event === 'seat_start') {
+        if (data.kind === 'orchestrator' && liveCouncil && liveCouncil.messageId === data.messageId) {
+          liveCards.set(data.messageId, liveCouncil);
+          const modelBadge = liveCouncil.card.querySelector('.badge-model');
+          if (modelBadge && data.model) modelBadge.textContent = data.model;
+          return;
+        }
         const created = createMessageCardElement({
           id: data.messageId,
           role: 'assistant',
@@ -1617,6 +1826,10 @@ async function sendChatMessage() {
           renderChain = renderChain.then(async () => {
             await renderMarkdown(entry.bodyEl, data.message.content);
             populateMetaRight(entry.metaRight, data.message);
+            if (data.message.kind === 'orchestrator' && entry.drawer) {
+              entry.drawer.summaryLabel.textContent =
+                `Specialist Council (${(data.message.councilReports || []).length} advisor${(data.message.councilReports || []).length === 1 ? '' : 's'}) · Click to view raw inputs`;
+            }
             scrollToBottom(false);
           });
         }
@@ -1745,16 +1958,112 @@ async function runDebateRound() {
 function switchSettingsTab(tab) {
   const isKeys = tab === 'keys';
   const isSession = tab === 'sessionSeats';
+  const isSkill = tab === 'skill';
   const isGlobal = tab === 'globalSeats';
   el.tabKeysBtn.classList.toggle('active', isKeys);
   el.tabKeysBtn.setAttribute('aria-selected', String(isKeys));
   el.tabSessionSeatsBtn.classList.toggle('active', isSession);
   el.tabSessionSeatsBtn.setAttribute('aria-selected', String(isSession));
+  el.tabSkillBtn.classList.toggle('active', isSkill);
+  el.tabSkillBtn.setAttribute('aria-selected', String(isSkill));
   el.tabGlobalSeatsBtn.classList.toggle('active', isGlobal);
   el.tabGlobalSeatsBtn.setAttribute('aria-selected', String(isGlobal));
   el.tabKeysPanel.hidden = !isKeys;
   el.tabSessionSeatsPanel.hidden = !isSession;
+  el.tabSkillPanel.hidden = !isSkill;
   el.tabGlobalSeatsPanel.hidden = !isGlobal;
+}
+
+function renderSessionOrchSelector() {
+  el.sessionOrchProviderSelect.replaceChildren();
+  const autoOpt = document.createElement('option');
+  autoOpt.value = '';
+  autoOpt.textContent = 'Auto (Best Configured)';
+  el.sessionOrchProviderSelect.appendChild(autoOpt);
+
+  for (const p of state.providers) {
+    const opt = document.createElement('option');
+    opt.value = p.id;
+    opt.textContent = p.label;
+    el.sessionOrchProviderSelect.appendChild(opt);
+  }
+  const current = state.currentSession?.orchestrator;
+  el.sessionOrchProviderSelect.value = current?.providerKey || '';
+  el.sessionOrchModelInput.value = current?.model || '';
+}
+
+function renderSkillForm() {
+  el.skillEnabledCheck.checked = Boolean(state.boardroomSkill?.enabled);
+  el.skillRulesTextarea.value = state.boardroomSkill?.rules || '';
+}
+
+async function saveSessionOrchestrator() {
+  if (!state.currentSession) return;
+  const providerKey = el.sessionOrchProviderSelect.value;
+  const model = el.sessionOrchModelInput.value.trim();
+  const orchestrator = providerKey ? { providerKey, model } : null;
+  try {
+    el.saveSessionOrchBtn.disabled = true;
+    const data = await apiJson(`/api/sessions/${encodeURIComponent(state.currentSession.id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ orchestrator }),
+    });
+    state.currentSession = data.session;
+    showToast(orchestrator ? `Chair set to ${providerKey} (${model || 'default'})` : 'Chair set to Auto.');
+  } catch (err) {
+    showToast(err.message, true);
+  } finally {
+    el.saveSessionOrchBtn.disabled = false;
+  }
+}
+
+async function saveSkill(reset = false) {
+  try {
+    el.saveSkillBtn.disabled = true;
+    el.resetSkillBtn.disabled = true;
+    const body = reset
+      ? { reset: true }
+      : { enabled: el.skillEnabledCheck.checked, rules: el.skillRulesTextarea.value.trim() };
+    const data = await apiJson('/api/config/skill', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    });
+    state.boardroomSkill = data.boardroomSkill;
+    renderSkillForm();
+    showToast(reset ? 'Boardroom Skill reset to defaults.' : 'Boardroom Skill saved!');
+  } catch (err) {
+    showToast(err.message, true);
+  } finally {
+    el.saveSkillBtn.disabled = false;
+    el.resetSkillBtn.disabled = false;
+  }
+}
+
+async function compressCurrentSessionHistory() {
+  if (!state.currentSession || state.isStreaming) return;
+  if ((state.currentSession.messages || []).length < 4) {
+    showToast('Need at least 4 messages before compressing history.', true);
+    return;
+  }
+  try {
+    el.compressHistoryBtn.disabled = true;
+    el.compressHistoryBtn.textContent = 'Compressing...';
+    const data = await apiJson(`/api/sessions/${encodeURIComponent(state.currentSession.id)}/compress`, {
+      method: 'POST',
+    });
+    state.currentSession = data.session;
+    updateCompressButton(state.currentSession);
+    if (data.compressedCount > 0) {
+      showToast(`Compressed ${data.compressedCount} older messages (${formatNumber(data.summaryChars)} chars summary).`);
+    } else {
+      showToast(data.message || 'History is already compressed.');
+    }
+  } catch (err) {
+    updateCompressButton(state.currentSession);
+    showToast(err.message, true);
+  } finally {
+    el.compressHistoryBtn.disabled = false;
+  }
 }
 
 function renderKeysForm() {
@@ -1882,6 +2191,8 @@ function openSettingsDialog(defaultTab = 'keys') {
   el.globalSeatsDirtyHint.textContent = 'Multiple seats share their provider\'s saved API key.';
 
   renderKeysForm();
+  renderSessionOrchSelector();
+  renderSkillForm();
   renderSeatEditorList(el.sessionSeatsFormContainer, state.draftSessionSeats, () => {
     el.sessionSeatsDirtyHint.textContent = 'Unsaved session team changes — click "Save Session Team".';
     el.sessionSeatsDirtyHint.classList.add('seats-dirty-hint');
@@ -2189,8 +2500,13 @@ function wireEvents() {
   el.manageRosterBtn.addEventListener('click', () => openSettingsDialog('sessionSeats'));
   el.tabKeysBtn.addEventListener('click', () => switchSettingsTab('keys'));
   el.tabSessionSeatsBtn.addEventListener('click', () => switchSettingsTab('sessionSeats'));
+  el.tabSkillBtn.addEventListener('click', () => switchSettingsTab('skill'));
   el.tabGlobalSeatsBtn.addEventListener('click', () => switchSettingsTab('globalSeats'));
   el.saveKeysBtn.addEventListener('click', saveKeys);
+  el.saveSessionOrchBtn.addEventListener('click', saveSessionOrchestrator);
+  el.saveSkillBtn.addEventListener('click', () => saveSkill(false));
+  el.resetSkillBtn.addEventListener('click', () => saveSkill(true));
+  el.compressHistoryBtn.addEventListener('click', compressCurrentSessionHistory);
 
   el.addSessionSeatBtn.addEventListener('click', () => {
     state.draftSessionSeats.push(createSeatFromTemplate(null, state.draftSessionSeats.length + 1));
@@ -2261,9 +2577,10 @@ function wireEvents() {
   });
 
   // Turn mode toggle
-  for (const btn of [el.modeSeqBtn, el.modeParBtn]) {
+  for (const btn of [el.modeOrchBtn, el.modeSeqBtn, el.modeParBtn]) {
     btn.addEventListener('click', () => {
       state.mode = btn.dataset.mode;
+      el.modeOrchBtn.classList.toggle('chip-active', state.mode === 'orchestrator');
       el.modeSeqBtn.classList.toggle('chip-active', state.mode === 'sequential');
       el.modeParBtn.classList.toggle('chip-active', state.mode === 'parallel');
     });

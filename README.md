@@ -29,10 +29,17 @@ Plus:
 
 | Mode | How it works | Pros / Trade-offs | Best for |
 |---|---|---|---|
+| **Orchestrator (Chair)** *(default)* | Specialists write concise internal briefs in parallel; the **Orchestrator** resolves minor trade-offs and delivers **ONE clean Executive Report**. Raw specialist notes stay neatly collapsed underneath. | Cuts reading burden by ~80–90% while keeping multi-model rigor; only escalates 0–2 strategic choices. | Everyday decisions, tutorial/code reviews, and getting crisp Antigravity/Claude Code handoffs. |
 | **Sequential Round-Table** | AIs respond one after another; each sees the previous AI's reply from the same turn immediately. | Fast back-and-forth with less repetition, though later AIs can anchor on the first speaker's framing. | Refining a chosen direction, building on prior feedback, and finalizing outlines or specs. |
 | **Parallel First Takes** | All active AIs answer simultaneously without seeing each other's replies in that turn. | Faster and eliminates anchoring bias (truly independent viewpoints), though points may occasionally overlap. | Opening prompts, blind critiques, and brainstorming diverse options. |
 
-- **`@Mentions`:** In either mode, type `@Name` (e.g., `@CurriculumArchitect`, `@ClaudeCFO`) or click the quick **Address** chips above the input box to ask a specific advisor directly.
+- **`@Mentions`:** In any mode, type `@Name` (e.g., `@CurriculumArchitect`, `@ClaudeCFO`) or click the quick **Address** chips above the input box to ask a specific advisor directly. (In Orchestrator mode, `@mention` replies directly from that advisor.)
+
+## Global Boardroom Skill & History Compression
+
+- **Boardroom Skill (Rules):** Under **Settings & Keys → Boardroom Skill (Rules)**, toggle or edit the global operating charter injected into every AI (concise delta-only replies, autonomous micro-decisions, minimal escalation, and design-here / build-in-IDE discipline).
+- **Compress History:** Click **Compress History** in the top bar during long sessions to fold older messages into a tight rolling summary while keeping the last 2 messages verbatim—slashing input token costs.
+- **DADAIC Site Guardrails:** A reusable `g:\Finance\DADAIC Site\DADAIC-GUARDRAILS.md` file captures DADAIC investing accuracy and learner UX rules so you can attach it in one click (`Attach Context`).
 
 ## AI-to-AI Debate Bar
 

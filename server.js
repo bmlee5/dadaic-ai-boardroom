@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import dotenv from 'dotenv';
 import express from 'express';
 import {
+  DEFAULT_BOARDROOM_SKILL,
   ENV_FILE,
   PLANS_DIR,
   PROJECTS_DIR,
@@ -10,11 +11,13 @@ import {
   ROOT_DIR,
   TRANSCRIPTS_DIR,
   getApiKey,
+  getBoardroomSkill,
   getKeyStatus,
   getProviderDef,
   getSeats,
   normalizeSeat,
   patchSeat,
+  saveBoardroomSkill,
   saveSeats,
   updateKeys,
 } from './lib/config.js';
@@ -157,7 +160,7 @@ function formatAttachedContexts(contexts) {
   return `## Attached Reference Materials\nUse these attached files/notes directly as shared ground truth for the discussion:\n\n${blocks.join('\n\n')}`;
 }
 
-function formatTranscript(messages, seats) {
+function formatTranscriptMessages(messages, seats) {
   const seatById = new Map(seats.map((s) => [s.id, s]));
   if (!Array.isArray(messages) || messages.length === 0) {
     return 'No prior messages yet.';
@@ -166,7 +169,10 @@ function formatTranscript(messages, seats) {
   return messages
     .map((msg) => {
       if (msg.role === 'user') {
-        return `### Founder (User)\n${msg.content}`;
+        return `### User\n${msg.content}`;
+      }
+      if (msg.kind === 'orchestrator') {
+        return `### Orchestrator (Chair)\n${msg.content}`;
       }
       const seat = seatById.get(msg.seatId);
       const speaker = msg.seatName || seat?.name || msg.seatId || 'AI';
@@ -177,24 +183,119 @@ function formatTranscript(messages, seats) {
     .join('\n\n---\n\n');
 }
 
+function formatCompactTranscript(session, seats) {
+  const allMessages = Array.isArray(session?.messages) ? session.messages : [];
+  const startIdx =
+    session?.rollingSummary && Number(session?.summarizedUpToIndex) > 0
+      ? Math.min(Number(session.summarizedUpToIndex), allMessages.length)
+      : 0;
+
+  const recentText = formatTranscriptMessages(allMessages.slice(startIdx), seats);
+  if (startIdx > 0 && session.rollingSummary.trim()) {
+    return `### Earlier Session Summary (Compressed)\n${session.rollingSummary.trim()}\n\n---\n\n${recentText}`;
+  }
+  return recentText;
+}
+
+function resolveOrchestratorSeat(session) {
+  const configured = PROVIDER_DEFINITIONS.filter((p) => Boolean(getApiKey(p.envVar)));
+  if (configured.length === 0) return null;
+
+  const override = session?.orchestrator;
+  if (override?.providerKey) {
+    const prov = configured.find((p) => p.id === override.providerKey);
+    if (prov) {
+      return normalizeSeat({
+        id: 'orchestrator',
+        providerKey: prov.id,
+        model: override.model || prov.defaultModel,
+        name: 'Orchestrator (Chair)',
+        role: 'Boardroom Chair',
+        color: '#7c3aed',
+        enabled: true,
+      });
+    }
+  }
+
+  const gem = configured.find((p) => p.id === 'gemini');
+  if (gem) {
+    return normalizeSeat({
+      id: 'orchestrator',
+      providerKey: 'gemini',
+      model: gem.modelPresets.includes('gemini-4-neon') ? 'gemini-4-neon' : gem.defaultModel,
+      name: 'Orchestrator (Chair)',
+      role: 'Boardroom Chair',
+      color: '#7c3aed',
+      enabled: true,
+    });
+  }
+
+  const claude = configured.find((p) => p.id === 'claude');
+  if (claude) {
+    return normalizeSeat({
+      id: 'orchestrator',
+      providerKey: 'claude',
+      model: claude.defaultModel,
+      name: 'Orchestrator (Chair)',
+      role: 'Boardroom Chair',
+      color: '#7c3aed',
+      enabled: true,
+    });
+  }
+
+  const fallback = configured[0];
+  return normalizeSeat({
+    id: 'orchestrator',
+    providerKey: fallback.id,
+    model: fallback.defaultModel,
+    name: 'Orchestrator (Chair)',
+    role: 'Boardroom Chair',
+    color: '#7c3aed',
+    enabled: true,
+  });
+}
+
+function sumUsages(items) {
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let totalTokens = 0;
+  for (const u of items) {
+    if (!u) continue;
+    inputTokens += Number(u.inputTokens || 0);
+    outputTokens += Number(u.outputTokens || 0);
+    totalTokens += Number(u.totalTokens || 0);
+  }
+  return { inputTokens, outputTokens, totalTokens: totalTokens || inputTokens + outputTokens };
+}
+
 function buildSeatSystemPrompt(seat, activeSeats, session) {
   const rosterLine = activeSeats
     .map((s) => `- ${s.name}: ${s.role} (${s.model})`)
     .join('\n');
   const domainLine = session?.domainLabel ? `Domain / Track: ${session.domainLabel}` : '';
+  const skill = getBoardroomSkill();
 
-  return [
+  const sections = [
     seat.systemPrompt,
     domainLine ? `\n${domainLine}` : '',
     '',
     'Boardroom Roster:',
     rosterLine,
+  ];
+
+  if (skill.enabled && skill.rules) {
+    sections.push('', '## Boardroom Operating Rules (Always Follow)', skill.rules);
+  }
+
+  sections.push(
     '',
     'Guidelines:',
     `- You are speaking as ${seat.name} (${seat.role}). Do NOT write responses on behalf of other boardroom members or prefix your reply with "### ${seat.name}".`,
     '- Keep your response focused, concrete, and structured with clear markdown bullets or short headings when helpful.',
-    '- Match the language the user writes in (e.g., respond in Korean if the user writes in Korean, English if in English) unless asked otherwise.',
-  ].filter(Boolean).join('\n');
+    '- Match the language the user writes in (e.g., respond in Korean if the user writes in Korean, English if in English) unless asked otherwise.'
+  );
+
+  return sections.filter(Boolean).join('\n');
 }
 
 function buildChatInstruction({ seat, mode, hasPriorAiThisTurn }) {
@@ -266,6 +367,8 @@ app.get('/api/config', (_req, res) => {
   res.json({
     providers: PROVIDER_DEFINITIONS,
     seats: getSeats(),
+    boardroomSkill: getBoardroomSkill(),
+    defaultBoardroomSkill: DEFAULT_BOARDROOM_SKILL,
     keyStatus: getKeyStatus(),
     plansDir: PLANS_DIR,
     transcriptsDir: TRANSCRIPTS_DIR,
@@ -274,6 +377,15 @@ app.get('/api/config', (_req, res) => {
     maxContextFileChars: MAX_CONTEXT_FILE_CHARS,
     maxSessionContextChars: MAX_SESSION_CONTEXT_CHARS,
   });
+});
+
+app.put('/api/config/skill', (req, res) => {
+  try {
+    const boardroomSkill = saveBoardroomSkill(req.body || {});
+    res.json({ boardroomSkill });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
 });
 
 app.put('/api/config/seats', (req, res) => {
@@ -606,7 +718,81 @@ app.get('/api/sessions/:id/transcript', (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
-// Streaming Boardroom Chat (Sequential or Parallel)
+// Compress Older History into Rolling Summary
+// ---------------------------------------------------------------------------
+
+app.post('/api/sessions/:id/compress', async (req, res) => {
+  let session;
+  try {
+    session = getSession(req.params.id);
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+  if (!session) return res.status(404).json({ error: 'Session not found' });
+  if (!Array.isArray(session.messages) || session.messages.length < 4) {
+    return res.status(400).json({ error: 'At least 4 messages are needed before compressing history.' });
+  }
+
+  const orchSeat = resolveOrchestratorSeat(session);
+  if (!orchSeat) {
+    return res.status(400).json({ error: 'No API key configured to run history compression.' });
+  }
+
+  const keepRecent = 2;
+  const targetIndex = Math.max(1, session.messages.length - keepRecent);
+  const startIdx = session.rollingSummary && session.summarizedUpToIndex > 0
+    ? Math.min(session.summarizedUpToIndex, targetIndex)
+    : 0;
+
+  if (startIdx >= targetIndex) {
+    return res.json({
+      session,
+      compressedCount: 0,
+      summaryChars: (session.rollingSummary || '').length,
+      message: 'History is already compressed up to the latest 2 messages.',
+    });
+  }
+
+  const seats = getSessionSeats(session);
+  const olderSlice = session.messages.slice(startIdx, targetIndex);
+  const inputParts = [];
+  if (session.rollingSummary?.trim()) {
+    inputParts.push(`## Existing Summary\n${session.rollingSummary.trim()}`, '');
+  }
+  inputParts.push(
+    '## New Messages to Fold Into Summary',
+    formatTranscriptMessages(olderSlice, seats),
+    '',
+    '## Task',
+    'Produce a compact, factual rolling summary (<= 450 words) capturing: **Goals**, **Locked Decisions**, **Key Numbers / Data / Constraints**, and **Open Questions**. Do not repeat fluff or greetings.'
+  );
+
+  try {
+    const result = await streamSeatResponse({
+      seat: orchSeat,
+      apiKey: getApiKey(orchSeat.envVar),
+      transcriptText: inputParts.join('\n'),
+      systemPrompt: 'You are an executive note-taker compressing a multi-AI discussion into a dense, accurate state summary.',
+      onDelta: () => {},
+    });
+
+    session.rollingSummary = result.text.trim();
+    session.summarizedUpToIndex = targetIndex;
+    const saved = saveSession(session);
+
+    return res.json({
+      session: saved,
+      compressedCount: olderSlice.length,
+      summaryChars: saved.rollingSummary.length,
+      model: orchSeat.model,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || 'Failed to compress history.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Streaming Boardroom Chat (Orchestrator, Sequential, or Parallel)
 // ---------------------------------------------------------------------------
 
 app.post('/api/sessions/:id/chat', async (req, res) => {
@@ -621,9 +807,13 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
   const prompt = String(req.body?.prompt || '').trim();
   if (!prompt) return res.status(400).json({ error: 'Prompt is required' });
 
-  const mode = req.body?.mode === 'parallel' ? 'parallel' : 'sequential';
+  const rawMode = req.body?.mode;
+  const requestedMode = rawMode === 'parallel'
+    ? 'parallel'
+    : (rawMode === 'sequential' ? 'sequential' : 'orchestrator');
+
   const seats = getSessionSeats(session);
-  const { candidates } = resolveTargetSeats({
+  const { candidates, mentioned } = resolveTargetSeats({
     seats,
     targetSeatIds: req.body?.targetSeatIds,
     prompt,
@@ -635,6 +825,11 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
       error: 'No active AI seats in this session have an API key configured. Open Settings & Keys to add your key or enable a seat.',
     });
   }
+
+  // If user explicitly @mentions specific seat(s) while in Orchestrator mode, answer directly
+  const mode = (requestedMode === 'orchestrator' && mentioned.length > 0)
+    ? 'sequential'
+    : requestedMode;
 
   initSse(res);
   const controller = new AbortController();
@@ -665,7 +860,7 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
 
   const contextBlock = formatAttachedContexts(session.contexts);
 
-  const runSingleSeat = async (seat, transcriptMessages, hasPriorAiThisTurn) => {
+  const runSingleSeat = async (seat, transcriptSessionSnapshot, hasPriorAiThisTurn) => {
     const messageId = createMsgId('ai');
     const apiKey = getApiKey(seat.envVar);
     const systemPrompt = buildSeatSystemPrompt(seat, candidates, session);
@@ -673,7 +868,7 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
     if (contextBlock) transcriptParts.push(contextBlock, '');
     transcriptParts.push(
       '## Boardroom Transcript',
-      formatTranscript(transcriptMessages, seats),
+      formatCompactTranscript(transcriptSessionSnapshot, seats),
       '',
       '## Your Turn',
       buildChatInstruction({ seat, mode, hasPriorAiThisTurn })
@@ -714,6 +909,7 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
         kind: 'chat',
         mode,
         content: result.text.trim(),
+        truncated: Boolean(result.truncated),
         usage: result.usage,
         createdAt: new Date().toISOString(),
       };
@@ -741,11 +937,218 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
     }
   };
 
-  if (mode === 'sequential') {
+  if (mode === 'orchestrator') {
+    const orchSeat = resolveOrchestratorSeat(session);
+    const mainMessageId = createMsgId('orch');
+    const skill = getBoardroomSkill();
+
+    // Stage 1: Parallel concise specialist briefs
+    sendSse(res, 'orchestrator_stage', {
+      messageId: mainMessageId,
+      stage: 'specialists',
+      seatCount: candidates.length,
+      seats: candidates.map((s) => ({
+        id: s.id,
+        name: s.name,
+        role: s.role,
+        color: s.color,
+        model: s.model,
+      })),
+    });
+
+    const snapshot = {
+      ...session,
+      messages: [...session.messages],
+    };
+    const compactTranscriptText = formatCompactTranscript(snapshot, seats);
+
+    const councilResults = await Promise.allSettled(
+      candidates.map(async (seat) => {
+        const apiKey = getApiKey(seat.envVar);
+        const specialistSystem = buildSeatSystemPrompt(seat, candidates, session);
+        const parts = [];
+        if (contextBlock) parts.push(contextBlock, '');
+        parts.push(
+          '## Boardroom Transcript',
+          compactTranscriptText,
+          '',
+          '## Internal Specialist Brief Directive',
+          `Give the Boardroom Orchestrator a concise internal brief from your specialty (${seat.role}).`,
+          '- Target <= 220 words, bullet points ONLY.',
+          '- Cover your top insights/risks, any micro-call you make autonomously, and 1 concrete recommendation.',
+          '- Do NOT write long preambles, repeat basic disclaimers, or paste full HTML/code files.'
+        );
+
+        sendSse(res, 'council_seat_start', {
+          messageId: mainMessageId,
+          seatId: seat.id,
+          seatName: seat.name,
+          seatRole: seat.role,
+          color: seat.color,
+          model: seat.model,
+        });
+
+        try {
+          const result = await streamSeatResponse({
+            seat,
+            apiKey,
+            transcriptText: parts.join('\n'),
+            systemPrompt: specialistSystem,
+            signal: controller.signal,
+            onDelta: (delta) => {
+              sendSse(res, 'council_seat_delta', {
+                messageId: mainMessageId,
+                seatId: seat.id,
+                delta,
+              });
+            },
+          });
+
+          const report = {
+            seatId: seat.id,
+            seatName: seat.name,
+            seatRole: seat.role,
+            color: seat.color,
+            model: seat.model,
+            content: result.text.trim(),
+            truncated: Boolean(result.truncated),
+            usage: result.usage,
+          };
+          sendSse(res, 'council_seat_done', { messageId: mainMessageId, report });
+          return report;
+        } catch (err) {
+          sendSse(res, 'council_seat_error', {
+            messageId: mainMessageId,
+            seatId: seat.id,
+            seatName: seat.name,
+            aborted: err?.name === 'AbortError',
+            error: err?.message || 'Specialist error',
+          });
+          throw err;
+        }
+      })
+    );
+
+    const councilReports = [];
+    for (const r of councilResults) {
+      if (r.status === 'fulfilled' && r.value?.content) {
+        councilReports.push(r.value);
+      }
+    }
+
+    if (!controller.signal.aborted && orchSeat) {
+      // Stage 2: Orchestrator Executive Report
+      sendSse(res, 'orchestrator_stage', {
+        messageId: mainMessageId,
+        stage: 'synthesizing',
+        orchestratorName: 'Orchestrator (Chair)',
+        model: orchSeat.model,
+      });
+
+      sendSse(res, 'seat_start', {
+        messageId: mainMessageId,
+        seatId: 'orchestrator',
+        seatName: 'Orchestrator (Chair)',
+        seatRole: 'Boardroom Chair',
+        color: '#7c3aed',
+        model: orchSeat.model,
+        kind: 'orchestrator',
+        mode: 'orchestrator',
+        councilReports,
+      });
+
+      const councilBlock = councilReports.length > 0
+        ? councilReports.map((rep) => `#### ${rep.seatName} (${rep.seatRole}, ${rep.model})\n${rep.content}`).join('\n\n---\n\n')
+        : '_No specialist reports were returned._';
+
+      const chairSystem = [
+        'You are the Boardroom Orchestrator (Chair / Chief of Staff). Your job is to shield the user from noisy multi-agent transcripts and deliver ONE crisp, decisive Executive Report.',
+        session?.domainLabel ? `Domain / Track: ${session.domainLabel}` : '',
+        skill.enabled && skill.rules ? `\n## Boardroom Operating Rules\n${skill.rules}` : '',
+        '',
+        '## Executive Report Structure (Strict)',
+        '### Executive Recommendation',
+        '- 4 to 7 tight bullets with the unified answer / concrete plan.',
+        '### Specialist Insights & Resolved Trade-Offs',
+        '- 2 to 4 short bullets noting how you combined or resolved disagreements among specialists (resolve minor numbers/names/wording yourself—never bounce trivial micro-decisions to the user).',
+        '### Decisions Needed From You',
+        '- At most 0 to 2 strategic/philosophical choices, each with a clear **[Recommended]** default. If none are needed, write: "None — reply **Approve** to proceed."',
+        '### Ready-to-Execute Prompt (include ONLY if the user asked for an implementation handoff or approved a plan)',
+        '',
+        'Match the language the user writes in (Korean if Korean, English if English). Never paste full HTML/source files unless explicitly asked.',
+      ].filter(Boolean).join('\n');
+
+      const chairParts = [];
+      if (contextBlock) chairParts.push(contextBlock, '');
+      chairParts.push(
+        '## Session Context',
+        compactTranscriptText,
+        '',
+        '## Internal Specialist Council Reports',
+        councilBlock,
+        '',
+        '## Task',
+        `Synthesize the specialist briefs above to answer the user's latest message concisely and decisively.`
+      );
+
+      try {
+        const chairResult = await streamSeatResponse({
+          seat: orchSeat,
+          apiKey: getApiKey(orchSeat.envVar),
+          transcriptText: chairParts.join('\n'),
+          systemPrompt: chairSystem,
+          signal: controller.signal,
+          onDelta: (delta) => {
+            sendSse(res, 'seat_delta', {
+              messageId: mainMessageId,
+              seatId: 'orchestrator',
+              delta,
+            });
+          },
+        });
+
+        const combinedUsage = sumUsages([
+          ...councilReports.map((r) => r.usage),
+          chairResult.usage,
+        ]);
+
+        const orchMessage = {
+          id: mainMessageId,
+          role: 'assistant',
+          seatId: 'orchestrator',
+          seatName: 'Orchestrator (Chair)',
+          seatRole: 'Boardroom Chair',
+          color: '#7c3aed',
+          model: orchSeat.model,
+          kind: 'orchestrator',
+          mode: 'orchestrator',
+          content: chairResult.text.trim(),
+          truncated: Boolean(chairResult.truncated),
+          councilReports,
+          usage: combinedUsage,
+          createdAt: new Date().toISOString(),
+        };
+
+        if (orchMessage.content) {
+          session.messages.push(orchMessage);
+          saveSession(session);
+        }
+        sendSse(res, 'seat_done', { message: orchMessage });
+      } catch (err) {
+        sendSse(res, 'seat_error', {
+          messageId: mainMessageId,
+          seatId: 'orchestrator',
+          seatName: 'Orchestrator (Chair)',
+          aborted: err?.name === 'AbortError',
+          error: err?.message || 'Orchestrator failed to synthesize.',
+        });
+      }
+    }
+  } else if (mode === 'sequential') {
     let priorCount = 0;
     for (const seat of candidates) {
       if (controller.signal.aborted) break;
-      const outcome = await runSingleSeat(seat, session.messages, priorCount > 0);
+      const outcome = await runSingleSeat(seat, session, priorCount > 0);
       if (outcome.ok && outcome.message.content) {
         session.messages.push(outcome.message);
         saveSession(session);
@@ -754,7 +1157,7 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
       if (outcome.aborted) break;
     }
   } else {
-    const snapshot = [...session.messages];
+    const snapshot = { ...session, messages: [...session.messages] };
     const results = await Promise.allSettled(
       candidates.map((seat) => runSingleSeat(seat, snapshot, false))
     );
@@ -832,7 +1235,7 @@ app.post('/api/sessions/:id/debate', async (req, res) => {
       if (contextBlock) transcriptParts.push(contextBlock, '');
       transcriptParts.push(
         '## Boardroom Transcript So Far',
-        formatTranscript(session.messages, seats),
+        formatCompactTranscript(session, seats),
         '',
         '## Debate Directive',
         buildDebateInstruction({
@@ -881,6 +1284,7 @@ app.post('/api/sessions/:id/debate', async (req, res) => {
           kind: 'debate',
           debateRound: round,
           content: result.text.trim(),
+          truncated: Boolean(result.truncated),
           usage: result.usage,
           createdAt: new Date().toISOString(),
         };
@@ -971,7 +1375,7 @@ app.post('/api/sessions/:id/synthesize', async (req, res) => {
   if (contextBlock) transcriptParts.push(contextBlock, '');
   transcriptParts.push(
     '## Boardroom Discussion Transcript',
-    formatTranscript(session.messages, seats),
+    formatCompactTranscript(session, seats),
     '',
     '## Task',
     `Synthesize the discussion above into a decisive, structured document titled "# ${planTitle}".`,
