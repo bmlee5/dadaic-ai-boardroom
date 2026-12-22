@@ -1,0 +1,21 @@
+{
+  "name": "dadaic-ai-boardroom",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local multi-AI boardroom chat and debate app for discussing online business plans and handing approved plans off to Antigravity.",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.71.0",
+    "@google/genai": "^3.8.0",
+    "dompurify": "^3.2.6",
+    "dotenv": "^17.2.0",
+    "express": "^5.1.0",
+    "marked": "^16.1.0"
+  }
+}

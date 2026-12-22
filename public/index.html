@@ -1,0 +1,490 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>DADAIC AI Boardroom</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Sidebar -->
+    <aside class="sidebar" aria-label="Boardroom Navigation">
+      <div class="sidebar-brand">
+        <div class="brand-mark" aria-hidden="true">D</div>
+        <div class="brand-text">
+          <strong>DADAIC</strong>
+          <span>AI Boardroom</span>
+        </div>
+      </div>
+
+      <button id="newSessionBtn" type="button" class="btn btn-primary btn-block">
+        + New Session
+      </button>
+
+      <section class="sidebar-section" aria-labelledby="sessionsHeading">
+        <div class="section-header">
+          <h2 id="sessionsHeading">Sessions</h2>
+        </div>
+        <ul id="sessionsList" class="sidebar-list" role="list"></ul>
+      </section>
+
+      <section class="sidebar-section" aria-labelledby="rosterHeading">
+        <div class="section-header">
+          <h2 id="rosterHeading">Session Team</h2>
+          <button id="manageRosterBtn" type="button" class="link-btn">Edit Team</button>
+        </div>
+        <div id="rosterList" class="roster-list"></div>
+      </section>
+
+      <section class="sidebar-section sidebar-section-grow" aria-labelledby="plansHeading">
+        <div class="section-header">
+          <h2 id="plansHeading">Saved Briefs &amp; Plans</h2>
+          <button id="refreshPlansBtn" type="button" class="link-btn" title="Refresh saved documents">Refresh</button>
+        </div>
+        <ul id="plansList" class="sidebar-list" role="list"></ul>
+      </section>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main-panel">
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="title-row">
+            <input
+              id="sessionTitleInput"
+              type="text"
+              class="session-title-input"
+              aria-label="Session title"
+              value="New Boardroom Session"
+              maxlength="120"
+              title="Click to rename session"
+            >
+            <span id="sessionDomainBadge" class="domain-badge">Business</span>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <div id="tokenCounter" class="token-pill" title="Cumulative token usage in this session">
+            0 tokens
+          </div>
+
+          <button id="openContextBtn" type="button" class="btn btn-ghost btn-sm" title="Attach local workspace files, uploads, or notes as shared context">
+            Attach Context
+          </button>
+
+          <button id="themeToggleBtn" type="button" class="btn btn-ghost btn-sm" title="Switch color theme">
+            Theme: System
+          </button>
+
+          <button id="openSettingsBtn" type="button" class="btn btn-secondary btn-sm">
+            Settings &amp; Keys
+          </button>
+
+          <button id="copyTranscriptBtn" type="button" class="btn btn-ghost btn-sm" title="Copy full conversation as Markdown">
+            Copy .md
+          </button>
+
+          <button id="downloadTranscriptBtn" type="button" class="btn btn-ghost btn-sm" title="Download conversation as Markdown (.md)">
+            Download .md
+          </button>
+
+          <button id="openPlanBtn" type="button" class="btn btn-accent btn-sm">
+            Approve &amp; Save Plan
+          </button>
+        </div>
+      </header>
+
+      <!-- Attached Context Strip -->
+      <div id="contextStrip" class="context-strip" hidden aria-label="Attached reference materials"></div>
+
+      <!-- Setup Banner (shown when no API keys are configured) -->
+      <div id="setupBanner" class="setup-banner" hidden>
+        <div>
+          <strong>Welcome to DADAIC AI Boardroom.</strong>
+          Add your Gemini and Claude API keys locally in Settings to start discussing ideas across any domain.
+          Keys stay strictly on your PC inside <code>.env</code>.
+        </div>
+        <button id="bannerAddKeysBtn" type="button" class="btn btn-primary btn-sm">
+          Add API Keys
+        </button>
+      </div>
+
+      <!-- Chat Stream -->
+      <div id="messagesContainer" class="messages-container" role="log" aria-live="polite" aria-label="Boardroom discussion">
+        <div id="welcomeState" class="welcome-state">
+          <div id="welcomeBadge" class="welcome-badge">Multi-AI Strategy Room</div>
+          <h1 id="welcomeTitle">Pick a question. Let the boardroom debate it.</h1>
+          <p id="welcomeSubtitle" class="welcome-subtitle">
+            Each session has its own specialized team of AI models and roles. Attach local files for shared context,
+            run AI-to-AI debates, and save a structured Markdown brief for Antigravity.
+          </p>
+          <div id="starterGrid" class="starter-grid"></div>
+        </div>
+        <div id="messagesList" class="messages-list"></div>
+      </div>
+
+      <!-- Composer Bar -->
+      <footer class="composer-shell">
+        <div class="composer-toolbar">
+          <div class="toolbar-group" role="group" aria-label="Turn mode">
+            <span class="toolbar-label">Mode:</span>
+            <button id="modeSeqBtn" type="button" class="chip chip-active" data-mode="sequential" title="Each AI speaks in order and reads the previous AI's reply immediately">
+              Sequential Round-Table
+            </button>
+            <button id="modeParBtn" type="button" class="chip" data-mode="parallel" title="All active AIs answer simultaneously from the same prompt">
+              Parallel First Takes
+            </button>
+          </div>
+
+          <div id="mentionChips" class="toolbar-group" aria-label="Mention a specific AI"></div>
+        </div>
+
+        <div class="composer-main">
+          <textarea
+            id="promptInput"
+            class="prompt-input"
+            rows="2"
+            placeholder="Share a topic, paste a draft, or type @Name to address a specific advisor... (Enter to send, Shift+Enter for newline)"
+            aria-label="Message to the AI boardroom"
+          ></textarea>
+          <div class="composer-actions">
+            <button id="sendBtn" type="button" class="btn btn-primary">Send</button>
+            <button id="stopBtn" type="button" class="btn btn-danger" hidden>Stop</button>
+          </div>
+        </div>
+
+        <div class="debate-bar">
+          <span class="toolbar-label">AI-to-AI Debate:</span>
+          <input
+            id="debateFocusInput"
+            type="text"
+            class="debate-focus-input"
+            placeholder="Optional focus (uses domain guidance by default)..."
+            aria-label="Optional debate focus"
+          >
+          <label class="toggle-label compact-toggle" title="Ask each AI to end with a 1-10 conviction score, verdict, and key risk">
+            <input id="debateScorecardCheck" type="checkbox">
+            <span>Scorecard (1–10)</span>
+          </label>
+          <select id="debateRoundsSelect" class="select-compact" aria-label="Number of debate rounds">
+            <option value="1">1 round</option>
+            <option value="2">2 rounds</option>
+            <option value="3">3 rounds</option>
+          </select>
+          <button id="runDebateBtn" type="button" class="btn btn-secondary btn-sm">
+            Run Debate Round
+          </button>
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <!-- New Session Wizard Dialog -->
+  <dialog id="newSessionDialog" closedby="any" aria-labelledby="newSessionDialogTitle" class="modal-dialog modal-xl">
+    <div class="modal-header">
+      <div>
+        <h2 id="newSessionDialogTitle">Start a New Boardroom Session</h2>
+        <p class="modal-subtitle">Choose a domain playbook (or let AI build a custom committee) and assign models &amp; roles just for this session.</p>
+      </div>
+      <button type="button" class="icon-btn" data-close-dialog="newSessionDialog" aria-label="Close new session dialog">&times;</button>
+    </div>
+
+    <div class="modal-body">
+      <!-- AI Auto-Build Team -->
+      <div class="auto-team-box">
+        <div class="auto-team-header">
+          <strong>AI Auto-Build Team</strong>
+          <span class="hint-text">Describe any topic and let AI propose contrasting roles &amp; models using your configured keys.</span>
+        </div>
+        <div class="auto-team-row">
+          <input
+            id="wizardTopicInput"
+            type="text"
+            class="text-input"
+            placeholder="e.g. Upgrade DADAIC Site tutorials for adults, compare NVDA vs MSFT, refactor auth flow..."
+            aria-label="Topic for AI team recommendation"
+          >
+          <select id="wizardAgentCount" class="select-compact" aria-label="Number of recommended agents">
+            <option value="2">2 agents</option>
+            <option value="3" selected>3 agents</option>
+            <option value="4">4 agents</option>
+          </select>
+          <button id="recommendTeamBtn" type="button" class="btn btn-secondary btn-sm">
+            AI Recommend Team
+          </button>
+        </div>
+        <div id="wizardRecommendStatus" class="hint-text" hidden></div>
+      </div>
+
+      <!-- Domain Picker Grid -->
+      <div class="field">
+        <span>1. Select Domain Playbook</span>
+        <div id="wizardDomainGrid" class="domain-grid"></div>
+      </div>
+
+      <!-- Title & Domain Label -->
+      <div class="wizard-meta-grid">
+        <label class="field">
+          <span>2. Session Title</span>
+          <input id="wizardTitleInput" type="text" class="text-input" maxlength="120" placeholder="e.g. DADAIC Adult Investing Tutorials Redesign">
+        </label>
+        <label class="field">
+          <span>Domain Label</span>
+          <input id="wizardDomainLabelInput" type="text" class="text-input" maxlength="80">
+        </label>
+      </div>
+
+      <!-- Quick Seat Customizer -->
+      <div class="field">
+        <div class="section-header-inline">
+          <span>3. Session Team (Models &amp; Roles for this session)</span>
+          <button id="wizardAddSeatBtn" type="button" class="btn btn-secondary btn-sm">+ Add Seat</button>
+        </div>
+        <div id="wizardSeatsContainer" class="seats-config-list"></div>
+      </div>
+
+      <div class="modal-footer-inline">
+        <span class="hint-text">You can also attach workspace files &amp; adjust seats anytime after starting.</span>
+        <div class="btn-row">
+          <button type="button" class="btn btn-ghost" data-close-dialog="newSessionDialog">Cancel</button>
+          <button id="startSessionBtn" type="button" class="btn btn-primary">Start Session</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Context Attachments Dialog -->
+  <dialog id="contextDialog" closedby="any" aria-labelledby="contextDialogTitle" class="modal-dialog modal-xl">
+    <div class="modal-header">
+      <div>
+        <h2 id="contextDialogTitle">Attach Reference Context</h2>
+        <p class="modal-subtitle">Give every AI in this session the exact same files, tutorials, code, or research notes as shared ground truth.</p>
+      </div>
+      <button type="button" class="icon-btn" data-close-dialog="contextDialog" aria-label="Close context dialog">&times;</button>
+    </div>
+
+    <div class="modal-tabs" role="tablist" aria-label="Context source tabs">
+      <button type="button" role="tab" id="ctxTabWorkspaceBtn" class="tab-btn active" aria-selected="true">
+        Workspace Files (g:\Finance)
+      </button>
+      <button type="button" role="tab" id="ctxTabUploadBtn" class="tab-btn" aria-selected="false">
+        Upload File / Paste Note
+      </button>
+    </div>
+
+    <div class="modal-body">
+      <div id="ctxTabWorkspacePanel" role="tabpanel" aria-labelledby="ctxTabWorkspaceBtn">
+        <div class="workspace-search-row">
+          <input
+            id="workspaceSearchInput"
+            type="search"
+            class="text-input"
+            placeholder="Search files (e.g. tutorials.html, CLAUDE.md, plans, .py)..."
+            aria-label="Search workspace files"
+          >
+          <button id="workspaceRefreshBtn" type="button" class="btn btn-secondary btn-sm">Refresh</button>
+        </div>
+        <div id="workspaceFilesList" class="workspace-files-list"></div>
+      </div>
+
+      <div id="ctxTabUploadPanel" role="tabpanel" aria-labelledby="ctxTabUploadBtn" hidden>
+        <div class="key-card">
+          <label class="field">
+            <span>Upload Local Text / Code File (.md, .txt, .html, .css, .js, .py, .json, .csv, etc.)</span>
+            <input id="contextFileInput" type="file" accept=".md,.txt,.html,.htm,.css,.js,.mjs,.cjs,.ts,.tsx,.jsx,.py,.json,.csv,.xml,.yml,.yaml,.sql,.sh,.bat">
+          </label>
+        </div>
+        <div class="key-card">
+          <label class="field">
+            <span>Or Paste Notes / Draft / Financial Data</span>
+            <input id="contextNoteTitle" type="text" class="text-input" placeholder="Note title (e.g. Q3 Earnings Summary)" maxlength="100">
+          </label>
+          <textarea id="contextNoteContent" class="seat-textarea" rows="6" placeholder="Paste any text, outline, thesis, or snippet here..."></textarea>
+          <div class="modal-footer-inline" style="border-top:none;padding-top:0;">
+            <span class="hint-text">Secret files (.env, API-key.txt) are strictly blocked from workspace search.</span>
+            <button id="attachNoteBtn" type="button" class="btn btn-primary btn-sm">Attach Note</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="attached-summary-box">
+        <div class="section-header-inline">
+          <strong>Currently Attached to This Session</strong>
+          <span id="contextUsageMeter" class="token-pill">0 / 150,000 chars</span>
+        </div>
+        <div id="attachedContextsList" class="attached-contexts-list"></div>
+      </div>
+
+      <div class="modal-footer-inline">
+        <span class="hint-text">Attached context is automatically included on every turn and debate round.</span>
+        <button type="button" class="btn btn-secondary" data-close-dialog="contextDialog">Done</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Settings & API Keys Dialog -->
+  <dialog id="settingsDialog" closedby="any" aria-labelledby="settingsDialogTitle" class="modal-dialog modal-xl">
+    <div class="modal-header">
+      <div>
+        <h2 id="settingsDialogTitle">Settings, Teams &amp; API Keys</h2>
+        <p class="modal-subtitle">Keys are stored locally in <code>.env</code> and never sent back to the browser.</p>
+      </div>
+      <button type="button" class="icon-btn" data-close-dialog="settingsDialog" aria-label="Close settings">&times;</button>
+    </div>
+
+    <div class="modal-tabs" role="tablist" aria-label="Settings tabs">
+      <button type="button" role="tab" id="tabKeysBtn" class="tab-btn active" aria-selected="true" data-tab="keys">
+        API Keys
+      </button>
+      <button type="button" role="tab" id="tabSessionSeatsBtn" class="tab-btn" aria-selected="false" data-tab="sessionSeats">
+        This Session's Team
+      </button>
+      <button type="button" role="tab" id="tabGlobalSeatsBtn" class="tab-btn" aria-selected="false" data-tab="globalSeats">
+        Global Defaults &amp; Presets
+      </button>
+    </div>
+
+    <div class="modal-body">
+      <div id="tabKeysPanel" role="tabpanel" aria-labelledby="tabKeysBtn">
+        <div id="keysFormContainer" class="keys-list"></div>
+        <div class="modal-footer-inline">
+          <span class="hint-text">Tip: Leave a field blank to keep its existing saved key.</span>
+          <button id="saveKeysBtn" type="button" class="btn btn-primary">Save API Keys</button>
+        </div>
+      </div>
+
+      <div id="tabSessionSeatsPanel" role="tabpanel" aria-labelledby="tabSessionSeatsBtn" hidden>
+        <div class="seats-toolbar">
+          <button id="addSessionSeatBtn" type="button" class="btn btn-secondary btn-sm">+ Add Seat</button>
+          <div class="seats-templates" aria-label="Quick seat templates">
+            <span class="toolbar-label">Quick add:</span>
+            <button type="button" class="chip" data-session-template="gemini-neon">+ Gemini Neon Architect</button>
+            <button type="button" class="chip" data-session-template="claude-opus">+ Claude Opus CFO</button>
+            <button type="button" class="chip" data-session-template="claude-haiku">+ Claude Haiku Critic</button>
+          </div>
+        </div>
+        <div id="sessionSeatsFormContainer" class="seats-config-list"></div>
+        <div class="modal-footer-inline">
+          <span id="sessionSeatsDirtyHint" class="hint-text">Changes apply only to the current session.</span>
+          <div class="btn-row">
+            <button id="saveAsPresetBtn" type="button" class="btn btn-secondary">Save Team as Preset</button>
+            <button id="saveSessionSeatsBtn" type="button" class="btn btn-primary">Save Session Team</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="tabGlobalSeatsPanel" role="tabpanel" aria-labelledby="tabGlobalSeatsBtn" hidden>
+        <div class="seats-toolbar">
+          <button id="addGlobalSeatBtn" type="button" class="btn btn-secondary btn-sm">+ Add Default Seat</button>
+          <span class="hint-text">Used when starting a "Custom / Blank" session.</span>
+        </div>
+        <div id="globalSeatsFormContainer" class="seats-config-list"></div>
+        <div class="modal-footer-inline">
+          <span id="globalSeatsDirtyHint" class="hint-text">Multiple seats share their provider's saved API key.</span>
+          <button id="saveGlobalSeatsBtn" type="button" class="btn btn-primary">Save Global Defaults</button>
+        </div>
+
+        <div class="custom-presets-box">
+          <h3>Saved Custom Presets</h3>
+          <div id="customPresetsList" class="custom-presets-list"></div>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Approve & Save Document / Plan Dialog -->
+  <dialog id="planDialog" closedby="any" aria-labelledby="planDialogTitle" class="modal-dialog modal-xl">
+    <div class="modal-header">
+      <div>
+        <h2 id="planDialogTitle">Approve &amp; Save Brief</h2>
+        <p class="modal-subtitle">Synthesize the discussion into a structured Markdown document inside <code>g:\Finance\DADAIC Projects\Plans\</code>.</p>
+      </div>
+      <button type="button" class="icon-btn" data-close-dialog="planDialog" aria-label="Close plan dialog">&times;</button>
+    </div>
+
+    <div class="modal-body">
+      <div class="plan-controls-grid">
+        <label class="field">
+          <span>Document Title</span>
+          <input id="planTitleInput" type="text" class="text-input" placeholder="e.g. DADAIC Adult Investing Tutorial Blueprint" maxlength="120">
+        </label>
+        <label class="field">
+          <span>Synthesizer AI</span>
+          <select id="planSeatSelect" class="text-input"></select>
+        </label>
+        <div class="field field-action">
+          <button id="generatePlanBtn" type="button" class="btn btn-secondary">Generate Brief</button>
+          <button id="stopPlanBtn" type="button" class="btn btn-danger" hidden>Stop</button>
+        </div>
+      </div>
+
+      <div class="split-editor">
+        <label class="field">
+          <span>Editable Markdown</span>
+          <textarea id="planContentTextarea" class="plan-textarea" rows="16" placeholder="Click &quot;Generate Brief&quot; to stream a synthesized document tailored to this session's domain, or write/paste your own Markdown here..."></textarea>
+        </label>
+        <div class="field">
+          <span>Live Preview</span>
+          <div id="planPreview" class="plan-preview markdown-body"></div>
+        </div>
+      </div>
+
+      <div id="planSavedBox" class="plan-saved-box" hidden>
+        <div>
+          <strong>Saved to:</strong> <code id="planSavedPath"></code>
+        </div>
+        <div class="plan-saved-actions">
+          <button id="copySavedPromptBtn" type="button" class="btn btn-accent btn-sm">
+            Copy Antigravity Prompt
+          </button>
+        </div>
+        <pre id="planSavedPrompt" class="handoff-prompt"></pre>
+      </div>
+
+      <div class="modal-footer-inline">
+        <span id="planStatusText" class="hint-text"></span>
+        <div class="btn-row">
+          <button type="button" class="btn btn-ghost" data-close-dialog="planDialog">Close</button>
+          <button id="savePlanBtn" type="button" class="btn btn-primary">Save to Plans Folder</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Saved Plan Viewer Dialog -->
+  <dialog id="planViewerDialog" closedby="any" aria-labelledby="planViewerTitle" class="modal-dialog modal-xl">
+    <div class="modal-header">
+      <div>
+        <h2 id="planViewerTitle">Saved Document</h2>
+        <p id="planViewerPath" class="modal-subtitle"></p>
+      </div>
+      <button type="button" class="icon-btn" data-close-dialog="planViewerDialog" aria-label="Close plan viewer">&times;</button>
+    </div>
+
+    <div class="modal-body">
+      <div class="plan-saved-box">
+        <div class="plan-saved-header">
+          <strong>Antigravity Handoff Prompt</strong>
+          <button id="viewerCopyPromptBtn" type="button" class="btn btn-accent btn-sm">
+            Copy Antigravity Prompt
+          </button>
+        </div>
+        <pre id="viewerPromptText" class="handoff-prompt"></pre>
+      </div>
+
+      <div id="viewerMarkdown" class="viewer-markdown markdown-body"></div>
+
+      <div class="modal-footer-inline">
+        <span class="hint-text">Paste the prompt above into Antigravity to execute next steps.</span>
+        <button type="button" class="btn btn-secondary" data-close-dialog="planViewerDialog">Close</button>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
