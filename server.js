@@ -55,6 +55,14 @@ import {
   updateSession,
 } from './lib/storage.js';
 import { streamSeatResponse } from './lib/providers.js';
+import { collectSources, finalizeLinks, toLinks, toNumbers } from './lib/sources.js';
+import {
+  WEB_PROVIDER,
+  describeForChair,
+  describeResearch,
+  runFactCheck,
+  runWebResearch,
+} from './lib/webfacts.js';
 
 dotenv.config({ path: ENV_FILE, quiet: true });
 ensureDirs();
@@ -206,7 +214,7 @@ function formatAttachedContexts(contexts) {
   return `## Attached Reference Materials\nUse these attached files/notes directly as shared ground truth for the discussion:\n\n${blocks.join('\n\n')}`;
 }
 
-function formatTranscriptMessages(messages, seats) {
+function formatTranscriptMessages(messages, seats, sources) {
   const seatById = new Map(seats.map((s) => [s.id, s]));
   if (!Array.isArray(messages) || messages.length === 0) {
     return 'No prior messages yet.';
@@ -218,14 +226,15 @@ function formatTranscriptMessages(messages, seats) {
         return `### User\n${msg.content}`;
       }
       const stoppedNote = msg.stopped ? '\n\n[The user stopped this reply before it was finished.]' : '';
+      const content = toNumbers(msg.content, sources);
       if (msg.kind === 'orchestrator') {
-        return `### Orchestrator (Chair)\n${msg.content}${stoppedNote}`;
+        return `### Orchestrator (Chair)\n${content}${stoppedNote}`;
       }
       const seat = seatById.get(msg.seatId);
       const speaker = msg.seatName || seat?.name || msg.seatId || 'AI';
       const role = msg.seatRole || seat?.role || 'Advisor';
       const tag = msg.kind === 'debate' ? ` [Debate Round ${msg.debateRound || 1}]` : '';
-      return `### ${speaker} (${role})${tag}\n${msg.content}${stoppedNote}`;
+      return `### ${speaker} (${role})${tag}\n${content}${stoppedNote}`;
     })
     .join('\n\n---\n\n');
 }
@@ -237,7 +246,7 @@ function formatCompactTranscript(session, seats) {
       ? Math.min(Number(session.summarizedUpToIndex), allMessages.length)
       : 0;
 
-  const recentText = formatTranscriptMessages(allMessages.slice(startIdx), seats);
+  const recentText = formatTranscriptMessages(allMessages.slice(startIdx), seats, collectSources(allMessages));
   if (startIdx > 0 && session.rollingSummary.trim()) {
     return `### Earlier Session Summary (Compressed)\n${session.rollingSummary.trim()}\n\n---\n\n${recentText}`;
   }
@@ -315,6 +324,9 @@ function sumUsages(items) {
   return { inputTokens, outputTokens, totalTokens: totalTokens || inputTokens + outputTokens };
 }
 
+const SOURCE_NUMBER_RULE =
+  '- Numbers in brackets like [1] mark web sources. Keep the number next to any sourced figure you reuse, and never write the web address: the app adds the link.';
+
 function buildSeatSystemPrompt(seat, activeSeats, session) {
   const rosterLine = activeSeats
     .map((s) => `- ${s.name}: ${s.role} (${s.model})`)
@@ -341,6 +353,8 @@ function buildSeatSystemPrompt(seat, activeSeats, session) {
     '- Keep your response focused, concrete, and structured with clear markdown bullets or short headings when helpful.',
     '- Match the language the user writes in (e.g., respond in Korean if the user writes in Korean, English if in English) unless asked otherwise.'
   );
+
+  if (collectSources(session?.messages).length > 0) sections.push(SOURCE_NUMBER_RULE);
 
   return sections.filter(Boolean).join('\n');
 }
@@ -808,10 +822,10 @@ app.post('/api/sessions/:id/compress', async (req, res) => {
   }
   inputParts.push(
     '## New Messages to Fold Into Summary',
-    formatTranscriptMessages(olderSlice, seats),
+    formatTranscriptMessages(olderSlice, seats, collectSources(session.messages)),
     '',
     '## Task',
-    'Produce a compact, factual rolling summary (<= 450 words) capturing: **Goals**, **Locked Decisions**, **Key Numbers / Data / Constraints**, and **Open Questions**. Do not repeat fluff or greetings.'
+    'Produce a compact, factual rolling summary (<= 450 words) capturing: **Goals**, **Locked Decisions**, **Key Numbers / Data / Constraints**, and **Open Questions**. Keep source numbers like [1] next to their figures. Do not repeat fluff or greetings.'
   );
 
   try {
@@ -900,6 +914,8 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
   });
 
   const contextBlock = formatAttachedContexts(session.contexts);
+  // Every web source in this session; the web steps below add to it
+  const sources = collectSources(session.messages);
 
   const runSingleSeat = async (seat, transcriptSessionSnapshot, hasPriorAiThisTurn) => {
     const messageId = createMsgId('ai');
@@ -955,7 +971,7 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
       });
 
       const assistantMessage = buildMessage({
-        content: result.text.trim(),
+        content: toLinks(result.text.trim(), sources),
         truncated: Boolean(result.truncated),
         usage: result.usage,
       });
@@ -965,7 +981,7 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
     } catch (err) {
       if (err?.name === 'AbortError') {
         if (partialText.trim()) {
-          const stoppedMessage = buildMessage({ content: partialText.trim(), stopped: true });
+          const stoppedMessage = buildMessage({ content: toLinks(partialText.trim(), sources), stopped: true });
           sendSse(res, 'seat_done', { message: stoppedMessage });
           return { ok: true, aborted: true, message: stoppedMessage };
         }
@@ -993,10 +1009,9 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
     const mainMessageId = createMsgId('orch');
     const skill = getBoardroomSkill();
 
-    // Stage 1: Parallel concise specialist briefs
-    sendSse(res, 'orchestrator_stage', {
+    const sendCouncilStage = (stage) => sendSse(res, 'orchestrator_stage', {
       messageId: mainMessageId,
-      stage: 'specialists',
+      stage,
       seatCount: candidates.length,
       seats: candidates.map((s) => ({
         id: s.id,
@@ -1013,6 +1028,27 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
     };
     const compactTranscriptText = formatCompactTranscript(snapshot, seats);
 
+    // Optional: look up current facts first, so every specialist starts from the same figures
+    const webKey = session.factCheck ? getApiKey(getProviderDef(WEB_PROVIDER).envVar) : '';
+    const runWeb = async (step, options) => {
+      if (!webKey || controller.signal.aborted) return null;
+      try {
+        return await step({ apiKey: webKey, sources, signal: controller.signal, ...options });
+      } catch {
+        return null; // Stopped by the user: the aborted signal is handled below
+      }
+    };
+    const finalize = (text, material) =>
+      (webKey ? finalizeLinks(text, sources, material) : toLinks(text, sources));
+
+    if (webKey) sendCouncilStage('research');
+    const webResearch = await runWeb(runWebResearch, { conversation: compactTranscriptText });
+    if (webResearch) sendSse(res, 'web_research_done', { messageId: mainMessageId, webResearch });
+    const researchBlock = describeResearch(webResearch, sources);
+
+    // Stage 1: Parallel concise specialist briefs
+    sendCouncilStage('specialists');
+
     const councilResults = await Promise.allSettled(
       candidates.map(async (seat) => {
         const apiKey = getApiKey(seat.envVar);
@@ -1023,6 +1059,7 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
           '## Boardroom Transcript',
           compactTranscriptText,
           '',
+          ...(researchBlock ? [researchBlock, ''] : []),
           '## Internal Specialist Brief Directive',
           `Give the Boardroom Orchestrator a concise internal brief from your specialty (${seat.role}).`,
           '- Target <= 220 words, bullet points ONLY.',
@@ -1030,6 +1067,7 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
           '- Do NOT write long preambles, repeat basic disclaimers, or paste full HTML/code files.'
         );
 
+        const briefPrompt = parts.join('\n');
         let partialText = '';
         const finishReport = (fields) => {
           const report = {
@@ -1057,7 +1095,7 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
           const result = await streamSeatResponse({
             seat,
             apiKey,
-            transcriptText: parts.join('\n'),
+            transcriptText: briefPrompt,
             systemPrompt: specialistSystem,
             signal: controller.signal,
             onDelta: (delta) => {
@@ -1071,13 +1109,13 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
           });
 
           return finishReport({
-            content: result.text.trim(),
+            content: finalize(result.text.trim(), briefPrompt),
             truncated: Boolean(result.truncated),
             usage: result.usage,
           });
         } catch (err) {
           if (err?.name === 'AbortError' && partialText.trim()) {
-            return finishReport({ content: partialText.trim(), stopped: true });
+            return finishReport({ content: finalize(partialText.trim(), briefPrompt), stopped: true });
           }
           sendSse(res, 'council_seat_error', {
             messageId: mainMessageId,
@@ -1102,6 +1140,7 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
       }
     });
 
+    let factCheck = null;
     const finishOrchestrator = (fields) => {
       const message = {
         id: mainMessageId,
@@ -1114,6 +1153,8 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
         kind: 'orchestrator',
         mode: 'orchestrator',
         councilReports,
+        ...(webResearch ? { webResearch } : {}),
+        ...(factCheck ? { factCheck } : {}),
         createdAt: new Date().toISOString(),
         ...fields,
       };
@@ -1131,14 +1172,23 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
     };
     const finishStopped = (partialReport = '') => {
       finishOrchestrator({
-        content: partialReport.trim() || '_Stopped before the Chair wrote a report. The specialist notes so far are below._',
+        content: partialReport.trim() || '_Stopped before the Chair wrote a report. The notes so far are below._',
         stopped: true,
-        usage: sumUsages(councilReports.map((r) => r.usage)),
+        usage: sumUsages([webResearch?.usage, ...councilReports.map((r) => r.usage), factCheck?.usage]),
       });
     };
 
+    // Then check what the specialists added from memory
+    if (webKey && councilReports.length > 0 && !controller.signal.aborted) {
+      sendSse(res, 'orchestrator_stage', { messageId: mainMessageId, stage: 'fact_check' });
+      factCheck = await runWeb(runFactCheck, {
+        question: prompt, research: webResearch, reports: councilReports,
+      });
+      if (factCheck) sendSse(res, 'fact_check_done', { messageId: mainMessageId, factCheck });
+    }
+
     if (controller.signal.aborted) {
-      if (councilReports.length > 0) finishStopped();
+      if (councilReports.length > 0 || webResearch?.status === 'done') finishStopped();
       else sendOrchestratorError('Stopped by user.', true);
     } else if (councilReports.length === 0) {
       // Never let the Chair write a report with nothing behind it.
@@ -1165,8 +1215,9 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
       });
 
       const councilBlock = councilReports
-        .map((rep) => `#### ${rep.seatName} (${rep.seatRole}, ${rep.model})\n${rep.content}`)
+        .map((rep) => `#### ${rep.seatName} (${rep.seatRole}, ${rep.model})\n${toNumbers(rep.content, sources)}`)
         .join('\n\n---\n\n');
+      const webFacts = describeForChair(webResearch, factCheck, sources);
       let partialReport = '';
 
       const chairSystem = [
@@ -1183,6 +1234,7 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
         '- At most 0 to 2 strategic/philosophical choices, each with a clear **[Recommended]** default. If none are needed, write: "None — reply **Approve** to proceed."',
         '### Ready-to-Execute Prompt (include ONLY if the user asked for an implementation handoff or approved a plan)',
         '',
+        webFacts.rules || (sources.length > 0 ? SOURCE_NUMBER_RULE : ''),
         'Match the language the user writes in (Korean if Korean, English if English). Never paste full HTML/source files unless explicitly asked.',
       ].filter(Boolean).join('\n');
 
@@ -1195,6 +1247,7 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
         '## Internal Specialist Council Reports',
         councilBlock,
         '',
+        ...(webFacts.block ? [webFacts.block, ''] : []),
         '## Task',
         `Synthesize the specialist briefs above to answer the user's latest message concisely and decisively.`
       );
@@ -1217,17 +1270,19 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
         });
 
         const combinedUsage = sumUsages([
+          webResearch?.usage,
           ...councilReports.map((r) => r.usage),
+          factCheck?.usage,
           chairResult.usage,
         ]);
 
         finishOrchestrator({
-          content: chairResult.text.trim(),
+          content: finalize(chairResult.text.trim(), chairParts.join('\n')),
           truncated: Boolean(chairResult.truncated),
           usage: combinedUsage,
         });
       } catch (err) {
-        if (err?.name === 'AbortError') finishStopped(partialReport);
+        if (err?.name === 'AbortError') finishStopped(finalize(partialReport, chairParts.join('\n')));
         else sendOrchestratorError(err?.message || 'Orchestrator failed to synthesize.');
       }
     }
@@ -1338,6 +1393,7 @@ app.post('/api/sessions/:id/debate', async (req, res) => {
           createdAt: new Date().toISOString(),
           ...fields,
         };
+        message.content = toLinks(message.content, collectSources(session.messages));
         if (message.content) recordMessages(session, [message], controller);
         sendSse(res, 'seat_done', { message });
       };
@@ -1466,6 +1522,8 @@ app.post('/api/sessions/:id/synthesize', async (req, res) => {
     'Use these exact top-level Markdown sections:',
     ...sections.map((sec) => `## ${sec}`)
   );
+  const sources = collectSources(session.messages);
+  if (sources.length > 0) transcriptParts.push('', SOURCE_NUMBER_RULE);
   const transcriptText = transcriptParts.join('\n');
 
   sendSse(res, 'start', { seatId: seat.id, seatName: seat.name, model: seat.model });
@@ -1483,7 +1541,7 @@ app.post('/api/sessions/:id/synthesize', async (req, res) => {
     });
 
     sendSse(res, 'done', {
-      content: result.text.trim(),
+      content: toLinks(result.text.trim(), sources),
       usage: result.usage,
       seatName: seat.name,
       model: seat.model,

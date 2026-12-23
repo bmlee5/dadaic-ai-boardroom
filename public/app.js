@@ -100,6 +100,8 @@ const el = {
   starterGrid: document.getElementById('starterGrid'),
   messagesList: document.getElementById('messagesList'),
   modeOrchBtn: document.getElementById('modeOrchBtn'),
+  factCheckLabel: document.getElementById('factCheckLabel'),
+  factCheckToggle: document.getElementById('factCheckToggle'),
   modeSeqBtn: document.getElementById('modeSeqBtn'),
   modeParBtn: document.getElementById('modeParBtn'),
   mentionChips: document.getElementById('mentionChips'),
@@ -398,6 +400,7 @@ function setStreamingUI(active) {
   el.runDebateBtn.disabled = active;
   el.newSessionBtn.disabled = active;
   el.stopBtn.hidden = !active;
+  renderFactCheckToggle();
   for (const cb of el.rosterList.querySelectorAll('.roster-toggle')) {
     cb.disabled = active;
   }
@@ -451,7 +454,33 @@ async function openSession(id) {
 // Core Renders
 // ---------------------------------------------------------------------------
 
+function renderFactCheckToggle() {
+  const hasKey = Boolean(state.keyStatus.claude?.hasKey);
+  const isOrchestrator = state.mode === 'orchestrator';
+  el.factCheckToggle.checked = hasKey && isOrchestrator && Boolean(state.currentSession?.factCheck);
+  el.factCheckToggle.disabled = !hasKey || !isOrchestrator || !state.currentSession || state.isStreaming;
+  el.factCheckLabel.title = !hasKey
+    ? 'Needs a Claude API key (Settings & Keys)'
+    : !isOrchestrator
+      ? 'Available in Orchestrator mode'
+      : 'Claude looks up current facts for the specialists, then checks what they add. Up to 7 paid searches (about $0.07) plus tokens per message.';
+}
+
+async function saveFactCheckSetting() {
+  try {
+    const data = await apiJson(`/api/sessions/${encodeURIComponent(state.currentSession.id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ factCheck: el.factCheckToggle.checked }),
+    });
+    state.currentSession = data.session;
+  } catch (err) {
+    showToast(err.message, true);
+  }
+  renderFactCheckToggle();
+}
+
 function renderSetupBanner() {
+  renderFactCheckToggle(); // Also depends on which keys are saved
   const hasAnyKey = Object.values(state.keyStatus).some((info) => info?.hasKey);
   el.setupBanner.hidden = hasAnyKey;
 }
@@ -863,6 +892,30 @@ function buildCouncilDrawerElement(reports = [], { open = false } = {}) {
   return { details, summaryLabel: label, statusRow, list };
 }
 
+function buildWebStepElement(label, step) {
+  const details = document.createElement('details');
+  details.className = 'council-drawer';
+  const summary = document.createElement('summary');
+  summary.className = 'council-drawer-summary';
+  const body = document.createElement('div');
+  body.className = 'council-list markdown-body';
+
+  const count = (n, word, plural) => `${n} ${n === 1 ? word : plural}`;
+  if (step.status === 'done') {
+    summary.textContent = `${label} (${count(step.sources.length, 'source', 'sources')}, ${count(step.searches, 'search', 'searches')}) · Click to view`;
+    const sources = step.sources.map((s, i) => `- ${s.n ?? i + 1}: [${s.title}](${s.url})`).join('\n');
+    renderMarkdown(body, `${step.content}\n\n**Sources**\n\n${sources}`);
+  } else if (step.status === 'none') {
+    summary.textContent = `${label} · Nothing to look up`;
+    body.textContent = 'Nothing here needed a web search.';
+  } else {
+    summary.textContent = `⚠ ${label} failed`;
+    body.textContent = `Reason: ${step.error || 'unknown error'}`;
+  }
+  details.append(summary, body);
+  return details;
+}
+
 function createMessageCardElement(msg, { streaming = false } = {}) {
   const card = document.createElement('article');
   card.dataset.messageId = msg.id || '';
@@ -950,6 +1003,8 @@ function createMessageCardElement(msg, { streaming = false } = {}) {
     const { details } = buildCouncilDrawerElement(msg.councilReports, { open: false });
     card.appendChild(details);
   }
+  if (msg.webResearch && !streaming) card.appendChild(buildWebStepElement('Web Research', msg.webResearch));
+  if (msg.factCheck && !streaming) card.appendChild(buildWebStepElement('Web Fact-Check', msg.factCheck));
   return { card, bodyEl, metaRight };
 }
 
@@ -1004,6 +1059,7 @@ function renderCurrentSession() {
 
   updateTokenCounter(sess.totals);
   updateCompressButton(sess);
+  renderFactCheckToggle();
   renderRoster();
   renderMentionChips();
   renderContextStrip();
@@ -1755,8 +1811,14 @@ async function sendChatMessage() {
         updateTokenCounter(data.totals);
         scrollToBottom(true);
       } else if (event === 'orchestrator_stage') {
-        if (data.stage === 'specialists') {
-          ensureLiveCouncilCard(data.messageId, data.seats || []);
+        if (data.stage === 'research') {
+          ensureLiveCouncilCard(data.messageId, data.seats || [])
+            .bodyEl.textContent = 'Looking up current facts on the web...';
+        } else if (data.stage === 'specialists') {
+          ensureLiveCouncilCard(data.messageId, data.seats || [])
+            .bodyEl.textContent = 'Consulting specialist council in parallel...';
+        } else if (data.stage === 'fact_check' && liveCouncil) {
+          liveCouncil.bodyEl.textContent = 'Checking the specialists\' claims on the web...';
         } else if (data.stage === 'synthesizing' && liveCouncil) {
           liveCouncil.bodyEl.textContent = 'Synthesizing executive report...';
           const modelBadge = liveCouncil.card.querySelector('.badge-model');
@@ -1764,6 +1826,10 @@ async function sendChatMessage() {
           liveCouncil.drawer.summaryLabel.textContent =
             `Specialist Council (${liveCouncil.totalCount} advisor${liveCouncil.totalCount === 1 ? '' : 's'}) · Click to view raw inputs`;
         }
+      } else if (event === 'web_research_done') {
+        liveCouncil?.card.appendChild(buildWebStepElement('Web Research', data.webResearch));
+      } else if (event === 'fact_check_done') {
+        liveCouncil?.card.appendChild(buildWebStepElement('Web Fact-Check', data.factCheck));
       } else if (event === 'council_seat_start') {
         const c = ensureLiveCouncilCard(data.messageId, []);
         const item = document.createElement('div');
@@ -2621,8 +2687,11 @@ function wireEvents() {
       el.modeOrchBtn.classList.toggle('chip-active', state.mode === 'orchestrator');
       el.modeSeqBtn.classList.toggle('chip-active', state.mode === 'sequential');
       el.modeParBtn.classList.toggle('chip-active', state.mode === 'parallel');
+      renderFactCheckToggle();
     });
   }
+
+  el.factCheckToggle.addEventListener('change', saveFactCheckSetting);
 
   // Send / Stop / Debate
   el.sendBtn.addEventListener('click', sendChatMessage);

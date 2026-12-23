@@ -20,7 +20,7 @@ function getFreePort() {
   });
 }
 
-export async function startApp() {
+export async function startApp({ anthropicKey = '' } = {}) {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'boardroom-test-'));
   const appDir = path.join(tempRoot, 'AI Boardroom');
   fs.mkdirSync(appDir);
@@ -43,7 +43,7 @@ export async function startApp() {
       FAKE_LOG: fakeLog,
       OPENAI_API_KEY: 'fake-key',
       GEMINI_API_KEY: '',
-      ANTHROPIC_API_KEY: '',
+      ANTHROPIC_API_KEY: anthropicKey,
       META_API_KEY: '',
     },
   });
@@ -97,11 +97,11 @@ export async function startApp() {
     transcripts: () => fs.readdirSync(path.join(tempRoot, 'Transcripts')),
     providerCalls: () => fs.readFileSync(fakeLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)),
 
-    async createSession(title, models) {
+    async createSession(title, models, options = {}) {
       const seats = models.map((model, i) => ({
         id: `seat${i + 1}`, name: `Seat${i + 1}`, providerKey: 'chatgpt', model, role: 'Tester', enabled: true,
       }));
-      const { data } = await api('/api/sessions', 'POST', { title, seats });
+      const { data } = await api('/api/sessions', 'POST', { title, seats, ...options });
       return data.session;
     },
 

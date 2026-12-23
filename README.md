@@ -35,6 +35,18 @@ Plus:
 
 - **`@Mentions`:** In any mode, type `@Name` (e.g., `@CurriculumArchitect`, `@ClaudeCFO`) or click the quick **Address** chips above the input box to ask a specific advisor directly. (In Orchestrator mode, `@mention` replies directly from that advisor.)
 
+## Live Web Facts
+
+On their own, the AIs answer from memory, so prices, figures, and dates can be wrong or old. Tick **Live Web Facts** (next to the mode buttons, Orchestrator mode only) to add two steps, both done by Claude with web search:
+
+1. **Web Research** looks up the current facts first (up to 4 searches), so every specialist works from the same sourced figures.
+2. **Web Fact-Check** then checks the claims the specialists added from memory (up to 3 searches), before the Chair writes.
+
+- **On by default for Stock Market & Investing sessions**, off for others. Each session remembers its own setting.
+- **Needs a Claude API key** and adds up to 7 web searches (about $0.07 in total) plus tokens per message. If a message needs no outside facts, it does not search.
+- **Source links are exact.** The AIs only write a source number such as [1]; the app adds the address. Any other web address they make up is removed.
+- **If a search fails**, the report still arrives and says its figures are unverified. The steps cover facts, not opinions or forecasts, so confirm important numbers at the linked source.
+
 ## Global Boardroom Skill & History Compression
 
 - **Boardroom Skill (Rules):** Under **Settings & Keys → Boardroom Skill (Rules)**, toggle or edit the global operating charter injected into every AI (concise delta-only replies, autonomous micro-decisions, minimal escalation, and design-here / build-in-IDE discipline).
