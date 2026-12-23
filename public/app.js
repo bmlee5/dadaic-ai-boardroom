@@ -28,6 +28,7 @@ const state = {
   mode: 'orchestrator',
   isStreaming: false,
   activeAbort: null,
+  activeRunId: null,
   planAbort: null,
   lastSavedPrompt: '',
   viewerPrompt: '',
@@ -49,7 +50,7 @@ const SEAT_TEMPLATES = {
     providerKey: 'claude',
     name: 'Claude CFO',
     role: 'Chief Financial Officer & Skeptic',
-    model: 'claude-opus-5-5',
+    model: 'claude-opus-5-6',
     color: '#c2410c',
     enabled: true,
     systemPrompt:
@@ -791,6 +792,14 @@ function updateCompressButton(session) {
   }
 }
 
+function createStoppedBadge() {
+  const badge = document.createElement('span');
+  badge.className = 'badge badge-truncated';
+  badge.textContent = 'Stopped';
+  badge.title = 'You stopped this reply before it finished. Its tokens are not in the counter.';
+  return badge;
+}
+
 function buildCouncilDrawerElement(reports = [], { open = false } = {}) {
   const details = document.createElement('details');
   details.className = 'council-drawer';
@@ -823,6 +832,7 @@ function buildCouncilDrawerElement(reports = [], { open = false } = {}) {
     left.append(nameStrong, roleSpan);
 
     const right = document.createElement('div');
+    if (rep.stopped) right.appendChild(createStoppedBadge());
     if (rep.truncated) {
       const warn = document.createElement('span');
       warn.className = 'badge badge-truncated';
@@ -946,6 +956,8 @@ function createMessageCardElement(msg, { streaming = false } = {}) {
 function populateMetaRight(metaRight, msg) {
   if (!metaRight) return;
   metaRight.replaceChildren();
+
+  if (msg.stopped) metaRight.appendChild(createStoppedBadge());
 
   if (msg.truncated) {
     const warn = document.createElement('span');
@@ -1660,6 +1672,18 @@ async function removeContextItem(contextId) {
 // Chat & Debate Streaming Handlers
 // ---------------------------------------------------------------------------
 
+// Ask the server to stop, so it can save the partial reply and send it back.
+// If that fails, drop the connection, which stops the reply too.
+async function stopActiveRun() {
+  const controller = state.activeAbort;
+  if (!controller) return;
+  try {
+    await apiJson(`/api/runs/${encodeURIComponent(state.activeRunId)}/stop`, { method: 'POST' });
+  } catch {
+    controller.abort();
+  }
+}
+
 async function sendChatMessage() {
   if (state.isStreaming || !state.currentSession) return;
   const prompt = el.promptInput.value.trim();
@@ -1670,11 +1694,15 @@ async function sendChatMessage() {
 
   const controller = new AbortController();
   state.activeAbort = controller;
+  state.activeRunId = crypto.randomUUID();
   setStreamingUI(true);
 
   const liveCards = new Map();
   let liveCouncil = null;
   let renderChain = Promise.resolve();
+  // The Chair's card exists before its seat_start, so an early stop or failure can still use it.
+  const findLiveCard = (messageId) =>
+    liveCards.get(messageId) || (liveCouncil?.messageId === messageId ? liveCouncil : undefined);
 
   const ensureLiveCouncilCard = (messageId, seats = []) => {
     if (liveCouncil && liveCouncil.messageId === messageId) return liveCouncil;
@@ -1713,7 +1741,7 @@ async function sendChatMessage() {
     const resp = await fetch(`/api/sessions/${encodeURIComponent(state.currentSession.id)}/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt, mode: state.mode }),
+      body: JSON.stringify({ prompt, mode: state.mode, runId: state.activeRunId }),
       signal: controller.signal,
     });
 
@@ -1780,7 +1808,8 @@ async function sendChatMessage() {
           entry.right.textContent = rep.usage?.totalTokens
             ? `${formatNumber(rep.usage.totalTokens)} tok${rep.truncated ? ' · ⚠ Truncated' : ''}`
             : (rep.truncated ? '⚠ Truncated' : 'Done');
-          entry.pill.textContent = `${rep.seatName} ✓`;
+          if (rep.stopped) entry.right.textContent = 'Stopped';
+          entry.pill.textContent = `${rep.seatName} ${rep.stopped ? '■' : '✓'}`;
           renderChain = renderChain.then(() => renderMarkdown(entry.body, rep.content));
         }
       } else if (event === 'council_seat_error') {
@@ -1820,7 +1849,7 @@ async function sendChatMessage() {
           scrollToBottom(false);
         });
       } else if (event === 'seat_done') {
-        const entry = liveCards.get(data.message.id);
+        const entry = findLiveCard(data.message.id);
         state.currentSession.messages.push(data.message);
         if (entry) {
           renderChain = renderChain.then(async () => {
@@ -1834,11 +1863,17 @@ async function sendChatMessage() {
           });
         }
       } else if (event === 'seat_error') {
-        const entry = liveCards.get(data.messageId);
+        const entry = findLiveCard(data.messageId);
         if (entry) {
-          entry.card.classList.add('error');
-          entry.bodyEl.textContent = data.error || 'Error generating response.';
-          entry.metaRight?.replaceChildren();
+          // Wait for queued renders, or a late one would overwrite the error.
+          renderChain = renderChain.then(() => {
+            entry.card.classList.add('error');
+            entry.bodyEl.textContent = data.error || 'Error generating response.';
+            entry.metaRight?.replaceChildren();
+            if (entry.drawer) {
+              entry.drawer.summaryLabel.textContent = 'Specialist Council · Click to view details';
+            }
+          });
         }
       } else if (event === 'turn_complete') {
         state.currentSession.totals = data.totals;
@@ -1856,6 +1891,7 @@ async function sendChatMessage() {
     }
   } finally {
     state.activeAbort = null;
+    state.activeRunId = null;
     setStreamingUI(false);
   }
 }
@@ -1873,6 +1909,7 @@ async function runDebateRound() {
 
   const controller = new AbortController();
   state.activeAbort = controller;
+  state.activeRunId = crypto.randomUUID();
   setStreamingUI(true);
 
   const liveCards = new Map();
@@ -1882,7 +1919,7 @@ async function runDebateRound() {
     const resp = await fetch(`/api/sessions/${encodeURIComponent(state.currentSession.id)}/debate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rounds, focusPrompt, includeScorecard }),
+      body: JSON.stringify({ rounds, focusPrompt, includeScorecard, runId: state.activeRunId }),
       signal: controller.signal,
     });
 
@@ -1947,6 +1984,7 @@ async function runDebateRound() {
     if (err.name !== 'AbortError') showToast(err.message, true);
   } finally {
     state.activeAbort = null;
+    state.activeRunId = null;
     setStreamingUI(false);
   }
 }
@@ -2588,7 +2626,7 @@ function wireEvents() {
 
   // Send / Stop / Debate
   el.sendBtn.addEventListener('click', sendChatMessage);
-  el.stopBtn.addEventListener('click', () => state.activeAbort?.abort());
+  el.stopBtn.addEventListener('click', stopActiveRun);
   el.promptInput.addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter' && !ev.shiftKey) {
       ev.preventDefault();

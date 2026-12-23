@@ -35,6 +35,7 @@ import {
 } from './lib/workspace.js';
 import {
   addSessionContext,
+  appendSessionMessages,
   computeSessionTotals,
   createSession,
   deleteSession,
@@ -60,6 +61,22 @@ ensureDirs();
 syncAllTranscripts();
 
 const app = express();
+
+// Only answer requests addressed to this machine and sent by the app's own pages.
+// The Host check blocks DNS rebinding; the Origin check blocks other sites and local apps.
+function isOwnRequest(req) {
+  const host = String(req.headers.host || '').toLowerCase();
+  const match = host.match(/^(?:127\.0\.0\.1|localhost)(?::(\d+))?$/);
+  if (!match || Number(match[1] || 80) !== req.socket.localPort) return false;
+  const origin = req.headers.origin;
+  return !origin || origin.toLowerCase() === `http://${host}`;
+}
+
+app.use((req, res, next) => {
+  if (isOwnRequest(req)) return next();
+  return res.status(403).json({ error: 'Blocked: open the boardroom directly at its local address.' });
+});
+
 app.use(express.json({ limit: '5mb' }));
 
 // Disable caching for API responses
@@ -96,6 +113,35 @@ function initSse(res) {
   if (typeof res.flushHeaders === 'function') {
     res.flushHeaders();
   }
+}
+
+// Replies in progress, keyed by the browser's runId, so Stop can end one and keep its text.
+const activeRuns = new Map();
+
+function startRun(req, res) {
+  initSse(res);
+  const controller = new AbortController();
+  const rawId = req.body?.runId;
+  const runId = typeof rawId === 'string' && /^[a-zA-Z0-9-]{8,80}$/.test(rawId) ? rawId : null;
+  if (runId) activeRuns.set(runId, controller);
+  res.on('close', () => {
+    if (runId) activeRuns.delete(runId);
+    if (!res.writableEnded) controller.abort();
+  });
+  return controller;
+}
+
+app.post('/api/runs/:runId/stop', (req, res) => {
+  const controller = activeRuns.get(req.params.runId);
+  if (!controller) return res.status(404).json({ error: 'That reply has already finished.' });
+  controller.abort();
+  return res.json({ ok: true });
+});
+
+// Keep the run's own copy current for later prompts, and append to the latest saved copy.
+function recordMessages(session, messages, controller) {
+  session.messages.push(...messages);
+  if (!appendSessionMessages(session.id, messages)) controller.abort(); // Session was deleted
 }
 
 function escapeRegex(str) {
@@ -171,14 +217,15 @@ function formatTranscriptMessages(messages, seats) {
       if (msg.role === 'user') {
         return `### User\n${msg.content}`;
       }
+      const stoppedNote = msg.stopped ? '\n\n[The user stopped this reply before it was finished.]' : '';
       if (msg.kind === 'orchestrator') {
-        return `### Orchestrator (Chair)\n${msg.content}`;
+        return `### Orchestrator (Chair)\n${msg.content}${stoppedNote}`;
       }
       const seat = seatById.get(msg.seatId);
       const speaker = msg.seatName || seat?.name || msg.seatId || 'AI';
       const role = msg.seatRole || seat?.role || 'Advisor';
       const tag = msg.kind === 'debate' ? ` [Debate Round ${msg.debateRound || 1}]` : '';
-      return `### ${speaker} (${role})${tag}\n${msg.content}`;
+      return `### ${speaker} (${role})${tag}\n${msg.content}${stoppedNote}`;
     })
     .join('\n\n---\n\n');
 }
@@ -776,9 +823,11 @@ app.post('/api/sessions/:id/compress', async (req, res) => {
       onDelta: () => {},
     });
 
-    session.rollingSummary = result.text.trim();
-    session.summarizedUpToIndex = targetIndex;
-    const saved = saveSession(session);
+    const saved = updateSession(session.id, {
+      rollingSummary: result.text.trim(),
+      summarizedUpToIndex: targetIndex,
+    });
+    if (!saved) return res.status(404).json({ error: 'Session not found' });
 
     return res.json({
       session: saved,
@@ -831,13 +880,7 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
     ? 'sequential'
     : requestedMode;
 
-  initSse(res);
-  const controller = new AbortController();
-  res.on('close', () => {
-    if (!res.writableEnded) {
-      controller.abort();
-    }
-  });
+  const controller = startRun(req, res);
 
   const userMessage = {
     id: createMsgId('usr'),
@@ -846,11 +889,9 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
     createdAt: new Date().toISOString(),
   };
 
-  session.messages.push(userMessage);
-  if (session.messages.length === 1 && session.title === 'New Boardroom Session') {
-    session.title = deriveTitleFromPrompt(prompt);
-  }
-  saveSession(session);
+  session = appendSessionMessages(session.id, [userMessage], {
+    titleIfDefault: deriveTitleFromPrompt(prompt),
+  });
 
   sendSse(res, 'user_saved', {
     message: userMessage,
@@ -874,6 +915,20 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
       buildChatInstruction({ seat, mode, hasPriorAiThisTurn })
     );
     const transcriptText = transcriptParts.join('\n');
+    let partialText = '';
+    const buildMessage = (fields) => ({
+      id: messageId,
+      role: 'assistant',
+      seatId: seat.id,
+      seatName: seat.name,
+      seatRole: seat.role,
+      color: seat.color,
+      model: seat.model,
+      kind: 'chat',
+      mode,
+      createdAt: new Date().toISOString(),
+      ...fields,
+    });
 
     sendSse(res, 'seat_start', {
       messageId,
@@ -894,30 +949,26 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
         systemPrompt,
         signal: controller.signal,
         onDelta: (delta) => {
+          partialText += delta;
           sendSse(res, 'seat_delta', { messageId, seatId: seat.id, delta });
         },
       });
 
-      const assistantMessage = {
-        id: messageId,
-        role: 'assistant',
-        seatId: seat.id,
-        seatName: seat.name,
-        seatRole: seat.role,
-        color: seat.color,
-        model: seat.model,
-        kind: 'chat',
-        mode,
+      const assistantMessage = buildMessage({
         content: result.text.trim(),
         truncated: Boolean(result.truncated),
         usage: result.usage,
-        createdAt: new Date().toISOString(),
-      };
+      });
 
       sendSse(res, 'seat_done', { message: assistantMessage });
       return { ok: true, message: assistantMessage };
     } catch (err) {
       if (err?.name === 'AbortError') {
+        if (partialText.trim()) {
+          const stoppedMessage = buildMessage({ content: partialText.trim(), stopped: true });
+          sendSse(res, 'seat_done', { message: stoppedMessage });
+          return { ok: true, aborted: true, message: stoppedMessage };
+        }
         sendSse(res, 'seat_error', {
           messageId,
           seatId: seat.id,
@@ -979,6 +1030,20 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
           '- Do NOT write long preambles, repeat basic disclaimers, or paste full HTML/code files.'
         );
 
+        let partialText = '';
+        const finishReport = (fields) => {
+          const report = {
+            seatId: seat.id,
+            seatName: seat.name,
+            seatRole: seat.role,
+            color: seat.color,
+            model: seat.model,
+            ...fields,
+          };
+          sendSse(res, 'council_seat_done', { messageId: mainMessageId, report });
+          return report;
+        };
+
         sendSse(res, 'council_seat_start', {
           messageId: mainMessageId,
           seatId: seat.id,
@@ -996,6 +1061,7 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
             systemPrompt: specialistSystem,
             signal: controller.signal,
             onDelta: (delta) => {
+              partialText += delta;
               sendSse(res, 'council_seat_delta', {
                 messageId: mainMessageId,
                 seatId: seat.id,
@@ -1004,19 +1070,15 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
             },
           });
 
-          const report = {
-            seatId: seat.id,
-            seatName: seat.name,
-            seatRole: seat.role,
-            color: seat.color,
-            model: seat.model,
+          return finishReport({
             content: result.text.trim(),
             truncated: Boolean(result.truncated),
             usage: result.usage,
-          };
-          sendSse(res, 'council_seat_done', { messageId: mainMessageId, report });
-          return report;
+          });
         } catch (err) {
+          if (err?.name === 'AbortError' && partialText.trim()) {
+            return finishReport({ content: partialText.trim(), stopped: true });
+          }
           sendSse(res, 'council_seat_error', {
             messageId: mainMessageId,
             seatId: seat.id,
@@ -1030,13 +1092,58 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
     );
 
     const councilReports = [];
-    for (const r of councilResults) {
+    const councilFailures = [];
+    councilResults.forEach((r, idx) => {
       if (r.status === 'fulfilled' && r.value?.content) {
         councilReports.push(r.value);
+      } else {
+        const reason = r.status === 'rejected' ? r.reason?.message : 'returned an empty reply';
+        councilFailures.push(`${candidates[idx].name}: ${reason || 'unknown error'}`);
       }
-    }
+    });
 
-    if (!controller.signal.aborted && orchSeat) {
+    const finishOrchestrator = (fields) => {
+      const message = {
+        id: mainMessageId,
+        role: 'assistant',
+        seatId: 'orchestrator',
+        seatName: 'Orchestrator (Chair)',
+        seatRole: 'Boardroom Chair',
+        color: '#7c3aed',
+        model: orchSeat?.model || '',
+        kind: 'orchestrator',
+        mode: 'orchestrator',
+        councilReports,
+        createdAt: new Date().toISOString(),
+        ...fields,
+      };
+      if (message.content) recordMessages(session, [message], controller);
+      sendSse(res, 'seat_done', { message });
+    };
+    const sendOrchestratorError = (error, aborted = false) => {
+      sendSse(res, 'seat_error', {
+        messageId: mainMessageId,
+        seatId: 'orchestrator',
+        seatName: 'Orchestrator (Chair)',
+        aborted,
+        error,
+      });
+    };
+    const finishStopped = (partialReport = '') => {
+      finishOrchestrator({
+        content: partialReport.trim() || '_Stopped before the Chair wrote a report. The specialist notes so far are below._',
+        stopped: true,
+        usage: sumUsages(councilReports.map((r) => r.usage)),
+      });
+    };
+
+    if (controller.signal.aborted) {
+      if (councilReports.length > 0) finishStopped();
+      else sendOrchestratorError('Stopped by user.', true);
+    } else if (councilReports.length === 0) {
+      // Never let the Chair write a report with nothing behind it.
+      sendOrchestratorError(`No report was written because every specialist failed. ${councilFailures.join(' | ')}`);
+    } else if (orchSeat) {
       // Stage 2: Orchestrator Executive Report
       sendSse(res, 'orchestrator_stage', {
         messageId: mainMessageId,
@@ -1057,9 +1164,10 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
         councilReports,
       });
 
-      const councilBlock = councilReports.length > 0
-        ? councilReports.map((rep) => `#### ${rep.seatName} (${rep.seatRole}, ${rep.model})\n${rep.content}`).join('\n\n---\n\n')
-        : '_No specialist reports were returned._';
+      const councilBlock = councilReports
+        .map((rep) => `#### ${rep.seatName} (${rep.seatRole}, ${rep.model})\n${rep.content}`)
+        .join('\n\n---\n\n');
+      let partialReport = '';
 
       const chairSystem = [
         'You are the Boardroom Orchestrator (Chair / Chief of Staff). Your job is to shield the user from noisy multi-agent transcripts and deliver ONE crisp, decisive Executive Report.',
@@ -1099,6 +1207,7 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
           systemPrompt: chairSystem,
           signal: controller.signal,
           onDelta: (delta) => {
+            partialReport += delta;
             sendSse(res, 'seat_delta', {
               messageId: mainMessageId,
               seatId: 'orchestrator',
@@ -1112,36 +1221,14 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
           chairResult.usage,
         ]);
 
-        const orchMessage = {
-          id: mainMessageId,
-          role: 'assistant',
-          seatId: 'orchestrator',
-          seatName: 'Orchestrator (Chair)',
-          seatRole: 'Boardroom Chair',
-          color: '#7c3aed',
-          model: orchSeat.model,
-          kind: 'orchestrator',
-          mode: 'orchestrator',
+        finishOrchestrator({
           content: chairResult.text.trim(),
           truncated: Boolean(chairResult.truncated),
-          councilReports,
           usage: combinedUsage,
-          createdAt: new Date().toISOString(),
-        };
-
-        if (orchMessage.content) {
-          session.messages.push(orchMessage);
-          saveSession(session);
-        }
-        sendSse(res, 'seat_done', { message: orchMessage });
-      } catch (err) {
-        sendSse(res, 'seat_error', {
-          messageId: mainMessageId,
-          seatId: 'orchestrator',
-          seatName: 'Orchestrator (Chair)',
-          aborted: err?.name === 'AbortError',
-          error: err?.message || 'Orchestrator failed to synthesize.',
         });
+      } catch (err) {
+        if (err?.name === 'AbortError') finishStopped(partialReport);
+        else sendOrchestratorError(err?.message || 'Orchestrator failed to synthesize.');
       }
     }
   } else if (mode === 'sequential') {
@@ -1150,8 +1237,7 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
       if (controller.signal.aborted) break;
       const outcome = await runSingleSeat(seat, session, priorCount > 0);
       if (outcome.ok && outcome.message.content) {
-        session.messages.push(outcome.message);
-        saveSession(session);
+        recordMessages(session, [outcome.message], controller);
         priorCount += 1;
       }
       if (outcome.aborted) break;
@@ -1161,19 +1247,15 @@ app.post('/api/sessions/:id/chat', async (req, res) => {
     const results = await Promise.allSettled(
       candidates.map((seat) => runSingleSeat(seat, snapshot, false))
     );
-    let added = false;
-    for (const r of results) {
-      if (r.status === 'fulfilled' && r.value?.ok && r.value.message.content) {
-        session.messages.push(r.value.message);
-        added = true;
-      }
-    }
-    if (added) saveSession(session);
+    const replies = results
+      .filter((r) => r.status === 'fulfilled' && r.value?.ok && r.value.message.content)
+      .map((r) => r.value.message);
+    if (replies.length > 0) recordMessages(session, replies, controller);
   }
 
   sendSse(res, 'turn_complete', {
     aborted: controller.signal.aborted,
-    totals: computeSessionTotals(session),
+    totals: computeSessionTotals(getSession(session.id) || session),
   });
   res.end();
 });
@@ -1212,14 +1294,7 @@ app.post('/api/sessions/:id/debate', async (req, res) => {
     });
   }
 
-  initSse(res);
-  const controller = new AbortController();
-  res.on('close', () => {
-    if (!res.writableEnded) {
-      controller.abort();
-    }
-  });
-
+  const controller = startRun(req, res);
   const contextBlock = formatAttachedContexts(session.contexts);
 
   for (let round = 1; round <= totalRounds; round += 1) {
@@ -1248,6 +1323,24 @@ app.post('/api/sessions/:id/debate', async (req, res) => {
         })
       );
       const transcriptText = transcriptParts.join('\n');
+      let partialText = '';
+      const finishReply = (fields) => {
+        const message = {
+          id: messageId,
+          role: 'assistant',
+          seatId: seat.id,
+          seatName: seat.name,
+          seatRole: seat.role,
+          color: seat.color,
+          model: seat.model,
+          kind: 'debate',
+          debateRound: round,
+          createdAt: new Date().toISOString(),
+          ...fields,
+        };
+        if (message.content) recordMessages(session, [message], controller);
+        sendSse(res, 'seat_done', { message });
+      };
 
       sendSse(res, 'seat_start', {
         messageId,
@@ -1269,33 +1362,22 @@ app.post('/api/sessions/:id/debate', async (req, res) => {
           systemPrompt,
           signal: controller.signal,
           onDelta: (delta) => {
+            partialText += delta;
             sendSse(res, 'seat_delta', { messageId, seatId: seat.id, delta });
           },
         });
 
-        const assistantMessage = {
-          id: messageId,
-          role: 'assistant',
-          seatId: seat.id,
-          seatName: seat.name,
-          seatRole: seat.role,
-          color: seat.color,
-          model: seat.model,
-          kind: 'debate',
-          debateRound: round,
+        finishReply({
           content: result.text.trim(),
           truncated: Boolean(result.truncated),
           usage: result.usage,
-          createdAt: new Date().toISOString(),
-        };
-
-        if (assistantMessage.content) {
-          session.messages.push(assistantMessage);
-          saveSession(session);
-        }
-        sendSse(res, 'seat_done', { message: assistantMessage });
+        });
       } catch (err) {
         if (err?.name === 'AbortError') {
+          if (partialText.trim()) {
+            finishReply({ content: partialText.trim(), stopped: true });
+            break;
+          }
           sendSse(res, 'seat_error', {
             messageId,
             seatId: seat.id,
@@ -1317,7 +1399,7 @@ app.post('/api/sessions/:id/debate', async (req, res) => {
 
   sendSse(res, 'debate_complete', {
     aborted: controller.signal.aborted,
-    totals: computeSessionTotals(session),
+    totals: computeSessionTotals(getSession(session.id) || session),
   });
   res.end();
 });

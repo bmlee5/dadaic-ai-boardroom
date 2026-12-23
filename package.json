@@ -5,7 +5,8 @@
   "description": "Local multi-AI boardroom chat and debate app for discussing online business plans and handing approved plans off to Antigravity.",
   "type": "module",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test test/runs.test.js test/safety.test.js"
   },
   "engines": {
     "node": ">=20"

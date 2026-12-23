@@ -15,9 +15,9 @@ A local-only, **multi-domain AI Boardroom** for running structured multi-model d
 ## Built-in Domain Playbooks
 
 - **Online Business & Startup** — Growth Strategist + Critical CFO (outputs a Business Plan)
-- **Financial Education Tutorial Builder** — Curriculum Architect (`gemini-4-neon`) + Investment Educator (`claude-opus-5-5`) + Learner UX Editor (`claude-sonnet-5-5`) for auditing DADAIC Site kids/teens tutorials and designing adult curricula (outputs a Tutorial Blueprint)
+- **Financial Education Tutorial Builder** — Curriculum Architect (`gemini-4-neon`) + Investment Educator (`claude-opus-5-6`) + Learner UX Editor (`claude-sonnet-5-6`) for auditing DADAIC Site kids/teens tutorials and designing adult curricula (outputs a Tutorial Blueprint)
 - **Stock Market & Investing Analysis** — Macro & Quant Analyst + Fundamental Value Investor + Contrarian Bear (outputs an Investment Memo)
-- **Software Dev & Architecture** — System Architect (`gemini-4-carbon`) + Security Reviewer (`claude-opus-5-5`) + Pragmatic MVP Shipper (outputs a Tech Spec / ADR)
+- **Software Dev & Architecture** — System Architect (`gemini-4-carbon`) + Security Reviewer (`claude-opus-5-6`) + Pragmatic MVP Shipper (outputs a Tech Spec / ADR)
 - **Content & Brand Strategy** — Editorial Strategist + Brand Voice Copy Editor (outputs a Content Brief)
 - **Custom / Blank Boardroom** — Starts from your global default seats
 
@@ -48,7 +48,7 @@ Use the **AI-to-AI Debate** bar below the message box to have the active AIs dir
 - **Optional focus** — Leave blank to use the session's built-in domain guidance (e.g., pedagogy & clarity for *Tutorial Builder*, Bull vs. Bear & valuation for *Investing*), or type a narrow focus (e.g., *"challenge pricing"* or *"check if tone is too dry for adult beginners"*).
 - **Scorecard (1–10)** — When checked, each AI ends its debate reply with a structured summary line:
   `**Boardroom Scorecard** — Verdict: <1-line stance> | Conviction: <1-10>/10 | Key Condition / Biggest Risk: <1 line>`
-- **1–3 rounds dropdown** — One round lets every enabled AI speak once in sequence. Start with **1 round** to keep token usage lean and steer the discussion; use **2–3 rounds** for deeper critique → rebuttal → synthesis loops. Click **Stop** anytime to cancel mid-stream.
+- **1–3 rounds dropdown** — One round lets every enabled AI speak once in sequence. Start with **1 round** to keep token usage lean and steer the discussion; use **2–3 rounds** for deeper critique → rebuttal → synthesis loops. Click **Stop** anytime; whatever was already written is kept and marked *Stopped*.
 - **Run Debate Round** — Launches the debate immediately with the selected options.
 
 ## Recommended Workflow

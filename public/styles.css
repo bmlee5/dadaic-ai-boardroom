@@ -1,5 +1,10 @@
 /* DADAIC AI Boardroom — Modern CSS Design System */
 
+/* Component display values (.btn, .setup-banner, ...) would otherwise override the hidden attribute. */
+[hidden] {
+  display: none !important;
+}
+
 :root {
   color-scheme: light dark;
 
